@@ -65,19 +65,8 @@ window.openOutputFolder = async function(sessionId) {
     const domProgressSubtitle = $("#progress-subtitle");
 
     const domMaxWordsSlider = $("#max-words-per-sub");
-    const domWordsLabel = $("#words-per-sub-label");
-    const domSubPreview = $("#subtitle-preview");
-    const domSubPreviewText = $("#subtitle-preview-text");
-
     const domTTSMaxWordsSlider = $("#tts-max-words-per-sub");
-    const domTTSWordsLabel = $("#tts-words-per-sub-label");
-    const domTTSSubPreview = $("#tts-subtitle-preview");
-    const domTTSSubPreviewText = $("#tts-subtitle-preview-text");
-
     const domHybridMaxWordsSlider = $("#hybrid-max-words-per-sub");
-    const domHybridWordsLabel = $("#hybrid-words-per-sub-label");
-    const domHybridSubPreview = $("#hybrid-subtitle-preview");
-    const domHybridSubPreviewText = $("#hybrid-subtitle-preview-text");
 
     // ─── Init ───────────────────────────────────────────────────
     fetchLanguages();
@@ -152,23 +141,10 @@ window.openOutputFolder = async function(sessionId) {
             });
         }
 
-        // Subtitle segmentation slider
-        if (domMaxWordsSlider) {
-            domMaxWordsSlider.addEventListener("input", updateSubtitlePreview);
-            updateSubtitlePreview(); // initial state
-        }
-
-        // TTS Subtitle segmentation slider
-        if (domTTSMaxWordsSlider) {
-            domTTSMaxWordsSlider.addEventListener("input", updateTTSSubtitlePreview);
-            updateTTSSubtitlePreview(); // initial state
-        }
-
-        // Hybrid Subtitle segmentation slider
-        if (domHybridMaxWordsSlider) {
-            domHybridMaxWordsSlider.addEventListener("input", updateHybridSubtitlePreview);
-            updateHybridSubtitlePreview(); // initial state
-        }
+        // Smart Subtitles initialization (Dubbing, TTS, Hybrid)
+        initSmartSubtitlePanel("dubbing");
+        initSmartSubtitlePanel("tts");
+        initSmartSubtitlePanel("hybrid");
 
         // Voice filter events
         const ttsGenFilter = $("#tts-gender-filter");
@@ -335,124 +311,341 @@ window.openOutputFolder = async function(sessionId) {
         }, 4000);
     }
 
-    function updateSubtitlePreview() {
-        const val = parseInt(domMaxWordsSlider.value);
-        if (val === 0) {
-            domWordsLabel.textContent = "Оригинал";
-            domWordsLabel.style.background = "rgba(167,139,250,0.15)";
-            domWordsLabel.style.color = "#a78bfa";
-            domSubPreview.style.display = "none";
-        } else if (val === 1) {
-            domWordsLabel.textContent = "1 слово";
-            domWordsLabel.style.background = "rgba(52,211,153,0.15)";
-            domWordsLabel.style.color = "#34d399";
-            showSubPreviewExample(val);
-        } else if (val <= 4) {
-            domWordsLabel.textContent = val + " слова";
-            domWordsLabel.style.background = "rgba(52,211,153,0.15)";
-            domWordsLabel.style.color = "#34d399";
-            showSubPreviewExample(val);
-        } else {
-            domWordsLabel.textContent = val + " слов";
-            domWordsLabel.style.background = "rgba(251,191,36,0.15)";
-            domWordsLabel.style.color = "#fbbf24";
-            showSubPreviewExample(val);
-        }
+    // ─── v4.1 Pro: Smart Subtitles Engine (Client Live Preview & State) ───
+    const SMART_SUB_SAMPLES = {
+        ru: "Быстрые и яркие игры в LogicLike не расслабляют мозг, а вызывают тревогу. Подожди...",
+        tr: "İstanbul için hızlı ve parlak ışık, her zaman iyi bir fikir değildir. Bekle...",
+        fr: "C 'est l 'alphabet dans LogicLike, et il ne fatigue pas l 'esprit.",
+        en: "Fast games in LogicLike do not relax the brain, they trigger anxiety. Wait...",
+    };
+
+    const SMART_WEAK_WORDS = new Set([
+        "a", "an", "the", "in", "on", "at", "to", "for", "of", "by", "with", "from",
+        "into", "onto", "upon", "about", "as", "or", "and", "but", "nor", "yet", "so",
+        "if", "that", "than", "is", "are", "was", "were", "be", "am", "has", "have", "had",
+        "do", "does", "did", "can", "will", "may", "my", "your", "his", "her", "its", "our",
+        "their", "this", "these", "those", "it", "he", "she", "we", "they", "you", "who", "not", "no",
+        "в", "во", "на", "с", "со", "к", "ко", "у", "о", "об", "обо", "от", "ото", "до",
+        "за", "из", "изо", "по", "под", "подо", "над", "при", "про", "без", "безо", "для",
+        "через", "сквозь", "между", "среди", "перед", "после", "около", "вокруг", "вместо",
+        "кроме", "и", "а", "но", "да", "или", "либо", "ни", "не", "бы", "б", "же", "ж",
+        "ли", "ль", "то", "что", "как", "где", "кто", "чей", "мой", "твой", "наш", "ваш",
+        "его", "её", "ее", "их", "это", "этот", "эта", "эти", "тот", "та", "те", "вот",
+        "вон", "так", "уже", "еще", "ещё", "тут", "там", "сам", "она", "они", "оно", "мы",
+        "вы", "ты", "я",
+        "ve", "ile", "ama", "fakat", "veya", "yada", "için", "gibi", "kadar", "daha",
+        "en", "çok", "az", "bir", "bu", "şu", "o", "biz", "siz", "onlar", "bunu", "şunu",
+        "onu", "buna", "şuna", "ona", "de", "da", "te", "ta", "mi", "mı", "mu", "mü",
+        "çünkü", "oysa", "madem", "hangi", "nasıl", "neden", "niçin",
+        "le", "la", "les", "un", "une", "des", "du", "au", "aux", "de", "à", "en", "dans",
+        "sur", "sous", "par", "pour", "avec", "sans", "chez", "vers", "entre", "et", "ou",
+        "mais", "donc", "car", "ni", "ne", "pas", "je", "tu", "il", "elle", "on", "nous",
+        "vous", "ils", "elles", "ce", "cet", "cette", "ces", "mon", "ma", "mes", "et", "qui", "que"
+    ]);
+
+    const smartSubPanelState = {
+        dubbing: { previewLang: "ru", maxChars: 18, splitMode: "words" },
+        tts: { previewLang: "ru", maxChars: 18, splitMode: "words" },
+        hybrid: { previewLang: "ru", maxChars: 18, splitMode: "words" },
+    };
+
+    function getSmartSubIds(mode) {
+        const isDub = mode === "dubbing";
+        const pfx = isDub ? "dubbing" : mode;
+        return {
+            createCheck: isDub ? "#create-subtitles" : `#${mode}-create-subtitles`,
+            wrapper: `#${pfx}-subtitle-controls-wrapper`,
+            tabs: `#${pfx}-sub-mode-tabs`,
+            wordsRow: `#${pfx}-sub-words-row`,
+            charsRow: `#${pfx}-sub-chars-row`,
+            wordsSlider: isDub ? "#max-words-per-sub" : `#${mode}-max-words-per-sub`,
+            wordsLabel: isDub ? "#words-per-sub-label" : `#${mode}-words-per-sub-label`,
+            charPills: `#${pfx}-sub-char-pills`,
+            charsLabel: `#${pfx}-chars-per-sub-label`,
+            textCase: `#${pfx}-sub-text-case`,
+            smartLayout: `#${pfx}-sub-smart-layout`,
+            stripPeriod: `#${pfx}-sub-strip-period`,
+            stripComma: `#${pfx}-sub-strip-comma`,
+            enforceBrand: `#${pfx}-sub-enforce-brand`,
+            gapFill: `#${pfx}-sub-gap-fill`,
+            previewLangs: `#${pfx}-sub-preview-langs`,
+            previewText: isDub ? "#subtitle-preview-text" : `#${mode}-subtitle-preview-text`,
+        };
     }
 
-    function showSubPreviewExample(wordsPerSub) {
-        const exampleWords = ["Быстрые", "и", "яркие", "игры", "не", "расслабляют",
-            "мозг.", "Они", "перевозбуждают", "его", "и", "вызывают", "тревогу."];
-        const segments = [];
-        for (let i = 0; i < exampleWords.length; i += wordsPerSub) {
-            segments.push(exampleWords.slice(i, i + wordsPerSub).join(" "));
+    function applySmartCaseJS(text, lang, caseMode) {
+        if (!text || caseMode === "original") return text || "";
+        const isTr = lang === "tr" || /[ıİğüşöçĞÜŞÖÇ]/.test(text);
+        if (caseMode === "uppercase") {
+            return isTr ? text.replace(/i/g, "İ").replace(/ı/g, "I").toLocaleUpperCase("tr-TR") : text.toUpperCase();
         }
-        domSubPreview.style.display = "block";
-        domSubPreviewText.innerHTML = segments.map((seg, idx) =>
-            `<div style="color: rgba(255,255,255,0.8); margin-bottom: 2px;">
-                <span style="color: rgba(167,139,250,0.6);">${idx + 1}.</span> ${seg}
-            </div>`
+        if (caseMode === "lowercase") {
+            return isTr ? text.replace(/İ/g, "i").replace(/I/g, "ı").toLocaleLowerCase("tr-TR") : text.toLowerCase();
+        }
+        if (caseMode === "capitalize") {
+            return text.split(/\s+/).map(w => {
+                if (!w) return "";
+                let first = w[0];
+                if (isTr) {
+                    if (first === "i") first = "İ";
+                    else if (first === "ı") first = "I";
+                    else first = first.toLocaleUpperCase("tr-TR");
+                } else {
+                    first = first.toUpperCase();
+                }
+                return first + w.slice(1);
+            }).join(" ");
+        }
+        return text;
+    }
+
+    function cleanApostrophesJS(text) {
+        return (text || "")
+            .replace(/([\p{L}\p{M}])\s+(['’ʻ])(?=\s*[\p{L}\p{M}])/gu, "$1$2")
+            .replace(/([\p{L}\p{M}]['’ʻ])\s+([\p{L}\p{M}])/gu, "$1$2");
+    }
+
+    function cleanTrailingPunctJS(text, stripPeriod, stripComma) {
+        let t = (text || "").trim();
+        for (let pass = 0; pass < 2; pass++) {
+            const prev = t;
+            if (stripPeriod && !t.endsWith("...") && !t.endsWith("…")) {
+                t = t.replace(/[\.。]+$/u, "").trim();
+            }
+            if (stripComma) {
+                t = t.replace(/[,;—–\-、]+$/u, "").trim();
+            }
+            if (t === prev) break;
+        }
+        return t;
+    }
+
+    function enforceBrandJS(text, caseMode) {
+        const isUpper = caseMode === "uppercase";
+        return (text || "")
+            .replace(/(^|[^\p{L}\p{M}])(логик\s*лайк[а-яё]*|логиклайк[а-яё]*)(?=[^\p{L}\p{M}]|$)/gui,
+                (_, pfx) => pfx + (isUpper ? "ЛОГИК ЛАЙК" : "Логик Лайк"))
+            .replace(/(^|[^\p{L}\p{M}])(logic\s*like|logiclike)(?=[^\p{L}\p{M}]|$)/gui,
+                (_, pfx) => pfx + (isUpper ? "LOGIC LIKE" : "Logic Like"));
+    }
+
+    function isWeakWordJS(word) {
+        const cleaned = (word || "").replace(/^[^\p{L}'’ʻ]+|[^\p{L}'’ʻ]+$/gu, "");
+        if (!cleaned) return false;
+        if (/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/.test(cleaned)) return false;
+        if (cleaned.length <= 2) return true;
+        return SMART_WEAK_WORDS.has(cleaned.toLowerCase())
+            || SMART_WEAK_WORDS.has(cleaned.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase());
+    }
+
+    function formatPreviewCueJS(text, lang, opts) {
+        let r = applySmartCaseJS(text, lang, opts.text_case);
+        r = cleanApostrophesJS(r);
+        r = cleanTrailingPunctJS(r, opts.strip_period, opts.strip_comma);
+        if (opts.enforce_brand) r = enforceBrandJS(r, opts.text_case);
+        return r.trim();
+    }
+
+    function chunkPreviewSampleJS(sampleText, lang, opts) {
+        const cleanedSample = cleanApostrophesJS(sampleText);
+        const words = cleanedSample.split(/\s+/).filter(Boolean);
+        const isChars = opts.split_mode === "chars";
+        const maxWords = isChars ? 0 : (opts.max_words > 0 ? opts.max_words : 0);
+        const maxChars = isChars ? (opts.max_chars > 0 ? opts.max_chars : 18) : 0;
+
+        if (!isChars && maxWords === 0) {
+            const parts = cleanedSample.split(/(?<=[.!?])\s+/).filter(Boolean);
+            return parts.map(p => formatPreviewCueJS(p, lang, opts)).filter(Boolean);
+        }
+
+        const chunks = [];
+        let chunk = [];
+        let charLen = 0;
+        const smart = opts.smart_layout;
+
+        for (const w of words) {
+            if (chunk.length > 0) {
+                const prev = chunk[chunk.length - 1];
+                const isSentEnd = /[.!?。！？]["'»”)\]]*$/.test(prev);
+                const minWordsForClause = Math.max(2, Math.floor((maxWords || 6) / 2));
+                const isClauseEnd = smart && /[,;:—–\-、]["'»”)\]]*$/.test(prev) && chunk.length >= minWordsForClause;
+                if (isSentEnd || isClauseEnd) {
+                    chunks.push(chunk.join(" "));
+                    chunk = [];
+                    charLen = 0;
+                }
+            }
+
+            const projectedLen = charLen + (chunk.length > 0 ? 1 : 0) + w.length;
+            const exceedsWords = maxWords > 0 && chunk.length >= maxWords;
+            const exceedsChars = maxChars > 0 && projectedLen > maxChars && chunk.length > 0;
+
+            if (exceedsWords || exceedsChars) {
+                const carryOver = [];
+                if (smart && maxWords !== 1) {
+                    let popped = 0;
+                    while (chunk.length >= 2 && popped < 2 && isWeakWordJS(chunk[chunk.length - 1])) {
+                        carryOver.unshift(chunk.pop());
+                        popped++;
+                    }
+                }
+                chunks.push(chunk.join(" "));
+                chunk = carryOver;
+                charLen = chunk.join(" ").length;
+            }
+
+            charLen += (chunk.length > 0 ? 1 : 0) + w.length;
+            chunk.push(w);
+        }
+        if (chunk.length > 0) chunks.push(chunk.join(" "));
+        return chunks.map(c => formatPreviewCueJS(c, lang, opts)).filter(Boolean);
+    }
+
+    function getSmartSubOptions(mode) {
+        const ids = getSmartSubIds(mode);
+        const st = smartSubPanelState[mode] || { splitMode: "words", maxChars: 18 };
+        const wordsEl = $(ids.wordsSlider);
+        const caseEl = $(ids.textCase);
+        const smartEl = $(ids.smartLayout);
+        const periodEl = $(ids.stripPeriod);
+        const commaEl = $(ids.stripComma);
+        const brandEl = $(ids.enforceBrand);
+        const gapEl = $(ids.gapFill);
+
+        return {
+            split_mode: st.splitMode || "words",
+            max_words: wordsEl ? (parseInt(wordsEl.value) || 0) : 0,
+            max_chars: st.maxChars || 18,
+            smart_layout: smartEl ? smartEl.checked : true,
+            text_case: caseEl ? caseEl.value : "original",
+            strip_period: periodEl ? periodEl.checked : true,
+            strip_comma: commaEl ? commaEl.checked : true,
+            enforce_brand: brandEl ? brandEl.checked : true,
+            gap_fill: gapEl ? gapEl.checked : true,
+        };
+    }
+
+    function saveSmartSubSettings(mode) {
+        try {
+            const opts = getSmartSubOptions(mode);
+            opts.previewLang = smartSubPanelState[mode]?.previewLang || "ru";
+            localStorage.setItem(`smart_sub_settings_${mode}`, JSON.stringify(opts));
+        } catch (e) {}
+    }
+
+    function renderSmartSubPreview(mode) {
+        const ids = getSmartSubIds(mode);
+        const opts = getSmartSubOptions(mode);
+        const st = smartSubPanelState[mode];
+
+        const wordsLbl = $(ids.wordsLabel);
+        if (wordsLbl) {
+            const val = opts.max_words;
+            if (val === 0) wordsLbl.textContent = "Оригинал";
+            else if (val === 1) wordsLbl.textContent = "1 слово";
+            else if (val <= 4) wordsLbl.textContent = val + " слова";
+            else wordsLbl.textContent = val + " слов";
+        }
+        const charsLbl = $(ids.charsLabel);
+        if (charsLbl) charsLbl.textContent = `${opts.max_chars} симв.`;
+
+        const previewEl = $(ids.previewText);
+        if (!previewEl) return;
+        const lang = st.previewLang || "ru";
+        const sample = SMART_SUB_SAMPLES[lang] || SMART_SUB_SAMPLES.ru;
+        const cues = chunkPreviewSampleJS(sample, lang, opts);
+        previewEl.innerHTML = cues.map((cue, idx) =>
+            `<div class="smart-sub-preview-cue"><span class="smart-sub-preview-idx">${idx + 1}.</span>${escapeHtml(cue)}</div>`
         ).join("");
     }
 
-    function updateTTSSubtitlePreview() {
-        const val = parseInt(domTTSMaxWordsSlider.value);
-        if (val === 0) {
-            domTTSWordsLabel.textContent = "Оригинал";
-            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
-            domTTSWordsLabel.style.color = "#10b981";
-            domTTSSubPreview.style.display = "none";
-        } else if (val === 1) {
-            domTTSWordsLabel.textContent = "1 слово";
-            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
-            domTTSWordsLabel.style.color = "#10b981";
-            showTTSSubPreviewExample(val);
-        } else if (val <= 4) {
-            domTTSWordsLabel.textContent = val + " слова";
-            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
-            domTTSWordsLabel.style.color = "#10b981";
-            showTTSSubPreviewExample(val);
-        } else {
-            domTTSWordsLabel.textContent = val + " слов";
-            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
-            domTTSWordsLabel.style.color = "#10b981";
-            showTTSSubPreviewExample(val);
-        }
-    }
+    function initSmartSubtitlePanel(mode) {
+        const ids = getSmartSubIds(mode);
+        const st = smartSubPanelState[mode];
+        if (!st) return;
 
-    function showTTSSubPreviewExample(wordsPerSub) {
-        const exampleWords = ["Быстрые", "и", "яркие", "игры", "не", "расслабляют",
-            "мозг.", "Они", "перевозбуждают", "его", "и", "вызывают", "тревогу."];
-        const segments = [];
-        for (let i = 0; i < exampleWords.length; i += wordsPerSub) {
-            segments.push(exampleWords.slice(i, i + wordsPerSub).join(" "));
-        }
-        domTTSSubPreview.style.display = "block";
-        domTTSSubPreviewText.innerHTML = segments.map((seg, idx) =>
-            `<div style="color: rgba(255,255,255,0.8); margin-bottom: 2px;">
-                <span style="color: rgba(16,185,129,0.6);">${idx + 1}.</span> ${seg}
-            </div>`
-        ).join("");
-    }
+        // Load saved preferences from localStorage
+        try {
+            const saved = JSON.parse(localStorage.getItem(`smart_sub_settings_${mode}`) || "null");
+            if (saved && typeof saved === "object") {
+                if (saved.split_mode === "chars" || saved.split_mode === "words") st.splitMode = saved.split_mode;
+                if (saved.max_chars > 0) st.maxChars = parseInt(saved.max_chars) || 18;
+                if (saved.previewLang && SMART_SUB_SAMPLES[saved.previewLang]) st.previewLang = saved.previewLang;
+                if ($(ids.wordsSlider) && typeof saved.max_words === "number") $(ids.wordsSlider).value = saved.max_words;
+                if ($(ids.textCase) && saved.text_case) $(ids.textCase).value = saved.text_case;
+                if ($(ids.smartLayout) && typeof saved.smart_layout === "boolean") $(ids.smartLayout).checked = saved.smart_layout;
+                if ($(ids.stripPeriod) && typeof saved.strip_period === "boolean") $(ids.stripPeriod).checked = saved.strip_period;
+                if ($(ids.stripComma) && typeof saved.strip_comma === "boolean") $(ids.stripComma).checked = saved.strip_comma;
+                if ($(ids.enforceBrand) && typeof saved.enforce_brand === "boolean") $(ids.enforceBrand).checked = saved.enforce_brand;
+                if ($(ids.gapFill) && typeof saved.gap_fill === "boolean") $(ids.gapFill).checked = saved.gap_fill;
+            }
+        } catch (e) {}
 
-    function updateHybridSubtitlePreview() {
-        const val = parseInt(domHybridMaxWordsSlider.value);
-        if (val === 0) {
-            domHybridWordsLabel.textContent = "Оригинал";
-            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
-            domHybridWordsLabel.style.color = "#f59e0b";
-            domHybridSubPreview.style.display = "none";
-        } else if (val === 1) {
-            domHybridWordsLabel.textContent = "1 слово";
-            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
-            domHybridWordsLabel.style.color = "#f59e0b";
-            showHybridSubPreviewExample(val);
-        } else if (val <= 4) {
-            domHybridWordsLabel.textContent = val + " слова";
-            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
-            domHybridWordsLabel.style.color = "#f59e0b";
-            showHybridSubPreviewExample(val);
-        } else {
-            domHybridWordsLabel.textContent = val + " слов";
-            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
-            domHybridWordsLabel.style.color = "#f59e0b";
-            showHybridSubPreviewExample(val);
-        }
-    }
+        const applySplitModeUI = () => {
+            const isChars = st.splitMode === "chars";
+            $(ids.wordsRow)?.classList.toggle("hidden", isChars);
+            $(ids.charsRow)?.classList.toggle("hidden", !isChars);
+            $(ids.tabs)?.querySelectorAll(".smart-sub-tab").forEach(btn => {
+                btn.classList.toggle("active", btn.dataset.splitMode === st.splitMode);
+            });
+            $(ids.charPills)?.querySelectorAll(".smart-sub-char-pill").forEach(btn => {
+                btn.classList.toggle("active", parseInt(btn.dataset.chars) === st.maxChars);
+            });
+            $(ids.previewLangs)?.querySelectorAll(".smart-sub-lang-btn").forEach(btn => {
+                btn.classList.toggle("active", btn.dataset.lang === st.previewLang);
+            });
+        };
 
-    function showHybridSubPreviewExample(wordsPerSub) {
-        const exampleWords = ["Быстрые", "и", "яркие", "игры", "не", "расслабляют",
-            "мозг.", "Они", "перевозбуждают", "его", "и", "вызывают", "тревогу."];
-        const segments = [];
-        for (let i = 0; i < exampleWords.length; i += wordsPerSub) {
-            segments.push(exampleWords.slice(i, i + wordsPerSub).join(" "));
+        const createCheck = $(ids.createCheck);
+        const wrapper = $(ids.wrapper);
+        if (createCheck && wrapper) {
+            const syncVis = () => {
+                wrapper.style.display = createCheck.checked ? "flex" : "none";
+            };
+            createCheck.addEventListener("change", syncVis);
+            syncVis();
         }
-        domHybridSubPreview.style.display = "block";
-        domHybridSubPreviewText.innerHTML = segments.map((seg, idx) =>
-            `<div style="color: rgba(255,255,255,0.8); margin-bottom: 2px;">
-                <span style="color: rgba(245,158,11,0.6);">${idx + 1}.</span> ${seg}
-            </div>`
-        ).join("");
+
+        $(ids.tabs)?.querySelectorAll(".smart-sub-tab").forEach(btn => {
+            btn.addEventListener("click", () => {
+                st.splitMode = btn.dataset.splitMode;
+                applySplitModeUI();
+                saveSmartSubSettings(mode);
+                renderSmartSubPreview(mode);
+            });
+        });
+
+        $(ids.charPills)?.querySelectorAll(".smart-sub-char-pill").forEach(btn => {
+            btn.addEventListener("click", () => {
+                st.maxChars = parseInt(btn.dataset.chars) || 18;
+                applySplitModeUI();
+                saveSmartSubSettings(mode);
+                renderSmartSubPreview(mode);
+            });
+        });
+
+        $(ids.previewLangs)?.querySelectorAll(".smart-sub-lang-btn").forEach(btn => {
+            btn.addEventListener("click", () => {
+                st.previewLang = btn.dataset.lang || "ru";
+                applySplitModeUI();
+                saveSmartSubSettings(mode);
+                renderSmartSubPreview(mode);
+            });
+        });
+
+        [ids.wordsSlider, ids.textCase, ids.smartLayout, ids.stripPeriod, ids.stripComma, ids.enforceBrand, ids.gapFill]
+            .forEach(sel => {
+                const el = $(sel);
+                if (!el) return;
+                const ev = el.tagName === "INPUT" && el.type === "range" ? "input" : "change";
+                el.addEventListener(ev, () => {
+                    saveSmartSubSettings(mode);
+                    renderSmartSubPreview(mode);
+                });
+            });
+
+        applySplitModeUI();
+        renderSmartSubPreview(mode);
     }
 
     // ─── Languages ──────────────────────────────────────────────
@@ -868,6 +1061,7 @@ window.openOutputFolder = async function(sessionId) {
         formData.append("disable_voice_cloning", $("#disable-voice-cloning") && $("#disable-voice-cloning").checked ? "true" : "false");
         formData.append("use_profanity_filter", $("#use-profanity-filter") && $("#use-profanity-filter").checked ? "true" : "false");
         formData.append("max_words_per_sub", domMaxWordsSlider ? domMaxWordsSlider.value : "0");
+        formData.append("sub_options", JSON.stringify(getSmartSubOptions("dubbing")));
         formData.append("create_subtitles", $("#create-subtitles").checked ? "true" : "false");
         formData.append("isolate_voice", $("#dubbing-isolate-voice") && $("#dubbing-isolate-voice").checked ? "true" : "false");
         formData.append("glossary", $("#dubbing-glossary") ? $("#dubbing-glossary").value.trim() : "");
@@ -1601,6 +1795,7 @@ window.openOutputFolder = async function(sessionId) {
             speed: parseFloat($("#tts-speed").value) || 1.0,
             target_duration: $("#tts-target-duration").value ? parseFloat($("#tts-target-duration").value) : null,
             max_words_per_sub: domTTSMaxWordsSlider ? parseInt(domTTSMaxWordsSlider.value) : 0,
+            sub_options: getSmartSubOptions("tts"),
             translations: customTranslations,
             split_by_paragraphs: $("#tts-split-paragraphs").checked,
             create_subtitles: $("#tts-create-subtitles").checked
@@ -2305,6 +2500,8 @@ window.openOutputFolder = async function(sessionId) {
         const dur = $("#hybrid-target-duration").value;
         if (dur) fd.append("target_duration", dur);
         fd.append("max_words_per_sub", domHybridMaxWordsSlider ? domHybridMaxWordsSlider.value : "0");
+        const hybridSubOpts = getSmartSubOptions("hybrid");
+        fd.append("sub_options", JSON.stringify(hybridSubOpts));
         fd.append("create_subtitles", $("#hybrid-create-subtitles").checked ? "true" : "false");
 
         if (customTranslations) {
@@ -2333,6 +2530,7 @@ window.openOutputFolder = async function(sessionId) {
             speed: parseFloat($("#hybrid-speed").value) || 1.0,
             target_duration: dur ? parseFloat(dur) : null,
             max_words_per_sub: domHybridMaxWordsSlider ? parseInt(domHybridMaxWordsSlider.value) : 0,
+            sub_options: hybridSubOpts,
             create_subtitles: $("#hybrid-create-subtitles").checked,
             translations: customTranslations || null,
         };

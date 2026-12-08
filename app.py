@@ -578,6 +578,8 @@ def start_dubbing():
     dubbing_mode = request.form.get("dubbing_mode", "v2").strip()  # v2 (флагманский) или v1 (legacy)
     max_words_per_sub = int(request.form.get("max_words_per_sub", "0"))  # 0 = оригинал API
     create_subtitles = request.form.get("create_subtitles") == "true"
+    sub_options = _parse_sub_options(request.form, is_form=True)
+    max_words_per_sub = sub_options["max_words"]
     try:
         cloning_strength = float(request.form.get("cloning_strength", "7.0"))
     except (ValueError, TypeError):
@@ -642,7 +644,7 @@ def start_dubbing():
     # Запускаем дубляжи в фоне
     thread = threading.Thread(
         target=_run_dubbing_batch,
-        args=(session_id, file_path, content_type, api_key, source_lang, num_speakers, lang_list, drop_bg_audio, highest_res, max_words_per_sub, create_subtitles, dubbing_mode, cloning_strength, disable_voice_cloning, use_profanity_filter, isolate_voice, glossary),
+        args=(session_id, file_path, content_type, api_key, source_lang, num_speakers, lang_list, drop_bg_audio, highest_res, max_words_per_sub, create_subtitles, dubbing_mode, cloning_strength, disable_voice_cloning, use_profanity_filter, isolate_voice, glossary, sub_options),
         daemon=True,
     )
     thread.start()
@@ -903,6 +905,8 @@ def start_tts():
     max_words_per_sub = int(data.get("max_words_per_sub", 0))
     split_by_paragraphs = data.get("split_by_paragraphs", True)
     create_subtitles = data.get("create_subtitles", True)
+    sub_options = _parse_sub_options(data, is_form=False)
+    max_words_per_sub = sub_options["max_words"]
 
     # Ограничиваем параметры
     speed = max(0.3, min(3.0, speed))
@@ -958,7 +962,7 @@ def start_tts():
               source_lang, languages, voice_id, speed, target_duration,
               model_id, stability, similarity, style, use_boost, translation_mode,
               translations, max_words_per_sub, split_by_paragraphs, create_subtitles,
-              speaker_voices, openai_model, glossary, custom_prompt, use_dialogue_api),
+              speaker_voices, openai_model, glossary, custom_prompt, use_dialogue_api, sub_options),
         daemon=True,
     )
     thread.start()
@@ -996,6 +1000,8 @@ def regenerate_tts_lang():
     max_words_per_sub = int(data.get("max_words_per_sub", 0))
     split_by_paragraphs = data.get("split_by_paragraphs", True)
     create_subtitles = data.get("create_subtitles", True)
+    sub_options = _parse_sub_options(data, is_form=False)
+    max_words_per_sub = sub_options["max_words"]
 
     if not session_id or not lang:
         return jsonify({"error": "Не указаны session_id или lang"}), 400
@@ -1023,7 +1029,7 @@ def regenerate_tts_lang():
               source_lang, [lang], voice_id, speed, target_duration,
               model_id, stability, similarity, style, use_boost, translation_mode,
               translations, max_words_per_sub, split_by_paragraphs, create_subtitles,
-              speaker_voices, openai_model, glossary, custom_prompt, use_dialogue_api),
+              speaker_voices, openai_model, glossary, custom_prompt, use_dialogue_api, sub_options),
         daemon=True,
     )
     thread.start()
@@ -1521,7 +1527,8 @@ def _parse_script_paragraphs(text, speaker_voices, default_voice_id):
 
 
 def _generate_dialogue_tts(inputs_list, api_key, output_dir, lang, model_id=DEFAULT_TTS_MODEL,
-                           srt_path=None, max_words_per_sub=0, language_code=None, speed=1.0, target_duration=None):
+                           srt_path=None, max_words_per_sub=0, language_code=None, speed=1.0, target_duration=None,
+                           sub_options=None):
     """Генерирует естественный мультилинейный диалог через ElevenLabs Text-to-Dialogue API."""
     import base64
 
@@ -1589,7 +1596,8 @@ def _generate_dialogue_tts(inputs_list, api_key, output_dir, lang, model_id=DEFA
                             f.write(base64.b64decode(audio_b64))
                         if alignment:
                             words = _parse_alignment_to_words(alignment)
-                            srt_content = _build_dynamic_srt_from_words(words, max_words_per_sub)
+                            eff_lang = language_code or lang
+                            srt_content = _build_dynamic_srt_from_words(words, max_words_per_sub, lang=eff_lang, sub_options=sub_options)
                             with open(seg_srt, "w", encoding="utf-8") as f:
                                 f.write(srt_content)
                     else:
@@ -1624,7 +1632,8 @@ def _generate_dialogue_tts(inputs_list, api_key, output_dir, lang, model_id=DEFA
     if len(batches) > 1:
         _concatenate_mp3_segments(lang_dir, len(batches), out_audio_path)
         if srt_path and batch_srts:
-            _merge_srt_files(batch_srts, srt_path, batch_durs)
+            opts = _normalize_sub_options(max_words_per_sub, sub_options)
+            _merge_srt_files(batch_srts, srt_path, batch_durs, gap_fill=opts["gap_fill"])
 
     actual_dur = _get_mp3_duration(out_audio_path)
     if actual_dur and actual_dur > 0:
@@ -1646,7 +1655,7 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                    model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
                    translation_mode="simple", translations=None, max_words_per_sub=0,
                    split_by_paragraphs=True, create_subtitles=True, speaker_voices=None, openai_model=None,
-                   glossary=None, custom_prompt=None, use_dialogue_api=False):
+                   glossary=None, custom_prompt=None, use_dialogue_api=False, sub_options=None):
     """Переводит текст через ChatGPT, затем озвучивает через ElevenLabs TTS (или Text-to-Dialogue)."""
     session_dir = os.path.join(OUTPUT_FOLDER, session_id)
     os.makedirs(session_dir, exist_ok=True)
@@ -1743,6 +1752,7 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                     dlg_inputs, elevenlabs_key, session_dir, lang,
                     model_id=model_id, srt_path=dlg_srt, max_words_per_sub=max_words_per_sub,
                     language_code=lang, speed=speed, target_duration=target_duration,
+                    sub_options=sub_options,
                 )
                 if dlg_res.get("ok"):
                     return lang, {"ok": True}
@@ -1766,7 +1776,8 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                     res = _generate_tts(para["text"], elevenlabs_key, seg_voice_id, lang_dir, f"seg_{i:04d}",
                                         speed=1.0, target_duration=None,
                                         model_id=model_id, stability=stability, similarity=similarity,
-                                        style=style, use_boost=use_boost, srt_path=seg_srt, max_words_per_sub=max_words_per_sub)
+                                        style=style, use_boost=use_boost, srt_path=seg_srt, max_words_per_sub=max_words_per_sub,
+                                        target_lang=lang, sub_options=sub_options)
                     if res.get("error"):
                         return lang, {"error": f"Ошибка пробного синтеза абзаца {i+1}: {res['error']}"}
                     
@@ -1787,7 +1798,7 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                                         speed=speed, target_duration=seg_target_dur,
                                         model_id=model_id, stability=stability, similarity=similarity,
                                         style=style, use_boost=use_boost, srt_path=seg_srt, max_words_per_sub=max_words_per_sub,
-                                        known_natural_duration=trial_durs[i])
+                                        known_natural_duration=trial_durs[i], target_lang=lang, sub_options=sub_options)
                     if res.get("error"):
                         return lang, {"error": f"Ошибка масштабирования абзаца {i+1}: {res['error']}"}
                     
@@ -1807,7 +1818,8 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                     res = _generate_tts(para["text"], elevenlabs_key, seg_voice_id, lang_dir, f"seg_{i:04d}",
                                         speed=speed, target_duration=seg_target,
                                         model_id=model_id, stability=stability, similarity=similarity,
-                                        style=style, use_boost=use_boost, srt_path=seg_srt, max_words_per_sub=max_words_per_sub)
+                                        style=style, use_boost=use_boost, srt_path=seg_srt, max_words_per_sub=max_words_per_sub,
+                                        target_lang=lang, sub_options=sub_options)
                     if res.get("error"):
                         return lang, {"error": f"Ошибка синтеза абзаца {i+1}: {res['error']}"}
 
@@ -1823,7 +1835,8 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
             # Склеиваем SRT-файлы
             if create_subtitles:
                 out_srt_path = os.path.join(session_dir, f"tts_{lang}.srt")
-                _merge_srt_files(srt_paths, out_srt_path, segment_durations)
+                opts = _normalize_sub_options(max_words_per_sub, sub_options)
+                _merge_srt_files(srt_paths, out_srt_path, segment_durations, gap_fill=opts["gap_fill"])
 
             return lang, {"ok": True}
 
@@ -1836,7 +1849,8 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
             result = _generate_tts(translated, elevenlabs_key, voice_id, session_dir, lang,
                                    speed=speed, target_duration=target_duration,
                                    model_id=model_id, stability=stability, similarity=similarity,
-                                   style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
+                                   style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub,
+                                   target_lang=lang, sub_options=sub_options)
             return lang, result
 
     with tasks_lock:
@@ -2142,59 +2156,66 @@ def _scale_srt_timestamps(srt_path, scale_factor):
         print(f"[SRT ERROR] Failed to scale SRT: {e}")
 
 
-def _merge_srt_files(srt_paths, output_path, durations):
+def _merge_srt_files(srt_paths, output_path, durations, gap_fill=True):
     """
     Объединяет несколько файлов SRT в один, сдвигая временные метки
     каждого последующего файла на сумму длительностей предыдущих сегментов.
+    При gap_fill=True заполняет короткие паузы (до 1.2с) между репликами.
     """
     try:
-        merged_blocks = []
+        cues = []
         cumulative_time = 0.0
-        block_counter = 1
-        
+
         for idx, srt_path in enumerate(srt_paths):
             if not srt_path or not os.path.exists(srt_path):
                 if idx < len(durations):
                     cumulative_time += durations[idx]
                 continue
-                
+
             try:
                 with open(srt_path, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read().strip()
-                
+                    content = f.read().replace("\r\n", "\n").replace("\r", "\n").strip()
+
                 if not content:
                     if idx < len(durations):
                         cumulative_time += durations[idx]
                     continue
-                    
-                raw_blocks = content.split("\n\n")
+
+                raw_blocks = re.split(r"\n\s*\n", content)
                 for r_block in raw_blocks:
-                    lines = r_block.strip().split("\n")
-                    if len(lines) >= 3:
-                        time_line = lines[1]
-                        text_lines = lines[2:]
-                        
-                        if "-->" in time_line:
-                            parts = time_line.split("-->")
-                            if len(parts) == 2:
-                                start_sec = _parse_srt_time(parts[0])
-                                end_sec = _parse_srt_time(parts[1])
-                                
-                                new_start = start_sec + cumulative_time
-                                new_end = end_sec + cumulative_time
-                                
-                                new_time_line = f"{_fmt_srt_time(new_start)} --> {_fmt_srt_time(new_end)}"
-                                
-                                merged_blocks.append(
-                                    f"{block_counter}\n{new_time_line}\n" + "\n".join(text_lines)
-                                )
-                                block_counter += 1
+                    lines = [line.strip() for line in r_block.split("\n") if line.strip()]
+                    time_idx = -1
+                    for li, line in enumerate(lines):
+                        if "-->" in line:
+                            time_idx = li
+                            break
+                    if time_idx != -1 and time_idx + 1 < len(lines):
+                        parts = lines[time_idx].split("-->")
+                        if len(parts) == 2:
+                            start_sec = _parse_srt_time(parts[0])
+                            end_sec = _parse_srt_time(parts[1])
+                            cues.append({
+                                "start": start_sec + cumulative_time,
+                                "end": end_sec + cumulative_time,
+                                "text": "\n".join(lines[time_idx + 1:]),
+                            })
             except Exception as e:
                 print(f"[SRT MERGE ERROR] Failed to parse segment {idx}: {e}")
-                
+
             if idx < len(durations):
                 cumulative_time += durations[idx]
-                
+
+        if gap_fill and len(cues) > 1:
+            for i in range(len(cues) - 1):
+                gap = cues[i + 1]["start"] - cues[i]["end"]
+                if gap > 0:
+                    cues[i]["end"] += min(gap, 1.2)
+
+        merged_blocks = []
+        for idx, cue in enumerate(cues, start=1):
+            time_line = f"{_fmt_srt_time(cue['start'])} --> {_fmt_srt_time(cue['end'])}"
+            merged_blocks.append(f"{idx}\n{time_line}\n{cue['text']}")
+
         with open(output_path, "w", encoding="utf-8") as f:
             f.write("\n\n".join(merged_blocks))
         print(f"[SRT] Successfully merged {len(srt_paths)} SRT files into {output_path}")
@@ -2204,12 +2225,15 @@ def _merge_srt_files(srt_paths, output_path, durations):
 
 def _generate_tts(text, api_key, voice_id, output_dir, lang, speed=1.0, target_duration=None,
                   model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
-                  srt_path=None, max_words_per_sub=0, known_natural_duration=None):
+                  srt_path=None, max_words_per_sub=0, known_natural_duration=None,
+                  target_lang=None, sub_options=None):
     """Генерирует аудио через ElevenLabs TTS API с оптимизацией числа вызовов."""
     if lang.startswith("seg_"):
         out_path = os.path.join(output_dir, f"{lang}.mp3")
     else:
         out_path = os.path.join(output_dir, f"tts_{lang}.mp3")
+
+    eff_lang = target_lang or ("" if lang.startswith("seg_") else lang)
 
     if target_duration and target_duration > 0:
         # Шаг 1: Если уже есть файл натуральной скорости (из сценария А), переиспользуем его
@@ -2218,7 +2242,9 @@ def _generate_tts(text, api_key, voice_id, output_dir, lang, speed=1.0, target_d
         else:
             result = _call_tts_api(text, api_key, voice_id, out_path, speed=1.0,
                                    model_id=model_id, stability=stability, similarity=similarity,
-                                   style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
+                                   style=style, use_boost=use_boost, srt_path=srt_path,
+                                   max_words_per_sub=max_words_per_sub,
+                                   target_lang=eff_lang, sub_options=sub_options)
             if result.get("error"):
                 return result
             actual_dur = _get_mp3_duration(out_path)
@@ -2238,7 +2264,9 @@ def _generate_tts(text, api_key, voice_id, output_dir, lang, speed=1.0, target_d
             print(f"[TTS] {lang}: natural={actual_dur:.3f}s, target={target_duration:.3f}s, native_speed={el_speed:.2f}")
             result = _call_tts_api(text, api_key, voice_id, out_path, speed=el_speed,
                                    model_id=model_id, stability=stability, similarity=similarity,
-                                   style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
+                                   style=style, use_boost=use_boost, srt_path=srt_path,
+                                   max_words_per_sub=max_words_per_sub,
+                                   target_lang=eff_lang, sub_options=sub_options)
             if result.get("error"):
                 return result
 
@@ -2254,7 +2282,9 @@ def _generate_tts(text, api_key, voice_id, output_dir, lang, speed=1.0, target_d
         # Без target_duration: используем переданный speed
         result = _call_tts_api(text, api_key, voice_id, out_path, speed=speed,
                                model_id=model_id, stability=stability, similarity=similarity,
-                               style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
+                               style=style, use_boost=use_boost, srt_path=srt_path,
+                               max_words_per_sub=max_words_per_sub,
+                               target_lang=eff_lang, sub_options=sub_options)
         if result.get("error"):
             return result
 
@@ -2275,7 +2305,7 @@ def _generate_tts(text, api_key, voice_id, output_dir, lang, speed=1.0, target_d
 
 def _call_tts_api(text, api_key, voice_id, out_path, speed=1.0,
                   model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
-                  srt_path=None, max_words_per_sub=0):
+                  srt_path=None, max_words_per_sub=0, target_lang="", sub_options=None):
     """Непосредственный вызов ElevenLabs TTS API."""
     import base64
 
@@ -2314,7 +2344,9 @@ def _call_tts_api(text, api_key, voice_id, out_path, speed=1.0,
                             f.write(audio_bytes)
                         
                         words = _parse_alignment_to_words(alignment)
-                        srt_content = _build_dynamic_srt_from_words(words, max_words_per_sub)
+                        srt_content = _build_dynamic_srt_from_words(
+                            words, max_words_per_sub, lang=target_lang, sub_options=sub_options
+                        )
                         with open(srt_path, "w", encoding="utf-8") as f:
                             f.write(srt_content)
                             
@@ -2581,6 +2613,8 @@ def start_hybrid():
         target_duration = None
     max_words_per_sub = int(request.form.get("max_words_per_sub", "0"))
     create_subtitles = request.form.get("create_subtitles") == "true"
+    sub_options = _parse_sub_options(request.form, is_form=True)
+    max_words_per_sub = sub_options["max_words"]
 
     speaker_voices = None
     speaker_voices_json = request.form.get("speaker_voices")
@@ -2669,7 +2703,7 @@ def start_hybrid():
               source_lang, lang_list, voice_id, speed, target_duration,
               model_id, stability, similarity, style, use_boost, translation_mode,
               segments, translations, max_words_per_sub, create_subtitles, openai_model,
-              speaker_voices, stt_engine, diarize, isolate_voice, glossary, custom_prompt),
+              speaker_voices, stt_engine, diarize, isolate_voice, glossary, custom_prompt, sub_options),
         daemon=True,
     )
     thread.start()
@@ -2704,6 +2738,8 @@ def regenerate_hybrid_lang():
     target_duration = float(target_duration) if target_duration else None
     max_words_per_sub = int(data.get("max_words_per_sub", 0))
     create_subtitles = bool(data.get("create_subtitles", True))
+    sub_options = _parse_sub_options(data, is_form=False)
+    max_words_per_sub = sub_options["max_words"]
     speaker_voices = data.get("speaker_voices")
     translations = data.get("translations")
     file_path = (data.get("file_path") or "").strip()
@@ -2748,7 +2784,7 @@ def regenerate_hybrid_lang():
               source_lang, [lang], voice_id, speed, target_duration,
               model_id, stability, similarity, style, use_boost, translation_mode,
               segments, translations, max_words_per_sub, create_subtitles, openai_model,
-              speaker_voices, stt_engine, diarize, isolate_voice, glossary, custom_prompt),
+              speaker_voices, stt_engine, diarize, isolate_voice, glossary, custom_prompt, sub_options),
         daemon=True,
     )
     thread.start()
@@ -2948,7 +2984,7 @@ def _run_hybrid_batch(session_id, file_path, elevenlabs_key, openai_key,
                       model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
                       translation_mode="simple", segments=None, translations=None, max_words_per_sub=0, create_subtitles=True,
                       openai_model=None, speaker_voices=None, stt_engine="scribe_v2", diarize=True, isolate_voice=False,
-                      glossary=None, custom_prompt=None):
+                      glossary=None, custom_prompt=None, sub_options=None):
     """Scribe v2 / Whisper → ChatGPT translate segments → ElevenLabs TTS → combine."""
     session_dir = os.path.join(OUTPUT_FOLDER, session_id)
     os.makedirs(session_dir, exist_ok=True)
@@ -3052,7 +3088,8 @@ def _run_hybrid_batch(session_id, file_path, elevenlabs_key, openai_key,
                     speed=speed, target_duration=seg_target_dur,
                     model_id=model_id, stability=stability,
                     similarity=similarity, style=style, use_boost=use_boost,
-                    srt_path=seg_srt, max_words_per_sub=max_words_per_sub
+                    srt_path=seg_srt, max_words_per_sub=max_words_per_sub,
+                    target_lang=lang, sub_options=sub_options,
                 )
                 if result.get("error"):
                     print(f"[HYBRID] {lang} seg {i} failed: {result['error']}")
@@ -3075,10 +3112,11 @@ def _run_hybrid_batch(session_id, file_path, elevenlabs_key, openai_key,
             # Генерируем точные пословные SRT (или fallback из сегментов)
             if create_subtitles:
                 out_srt = os.path.join(session_dir, f"hybrid_{lang}.srt")
+                opts = _normalize_sub_options(max_words_per_sub, sub_options)
                 if len(seg_srts) == len(translated_segs) and len(seg_srts) > 0:
-                    _merge_srt_files(seg_srts, out_srt, seg_durs)
+                    _merge_srt_files(seg_srts, out_srt, seg_durs, gap_fill=opts["gap_fill"])
                 else:
-                    _build_hybrid_srt(translated_segs, out_srt, max_words_per_sub=max_words_per_sub)
+                    _build_hybrid_srt(translated_segs, out_srt, max_words_per_sub=max_words_per_sub, lang=lang, sub_options=opts)
 
             return lang, {"ok": True}
         except Exception as e:
@@ -3291,6 +3329,438 @@ def _concatenate_mp3_segments(lang_dir, count, output_path):
             except Exception as e:
                 print(f"[WARN] Failed to delete temporary list file: {e}")
 
+# ─── Умные субтитры (Smart Subtitles Engine) ───────────────────────────
+
+DEFAULT_SUB_OPTIONS = {
+    "split_mode": "words",     # "words" | "chars"
+    "max_words": 0,            # 0 = оригинал / авто
+    "max_chars": 0,            # 12..75 при split_mode == "chars"
+    "smart_layout": True,      # умный перенос: слабые слова, границы фраз, паузы >0.65с
+    "text_case": "original",   # "original" | "uppercase" | "capitalize" | "lowercase"
+    "strip_period": True,      # убирать точку в конце (многоточие ... и середину сохранять)
+    "strip_comma": True,       # убирать , ; — – - 、 в конце (внутри сохранять)
+    "enforce_brand": True,     # LogicLike -> Logic Like / LOGIC LIKE; ЛогикЛайк -> Логик Лайк
+    "gap_fill": True,          # склейка коротких пауз между субтитрами до 1.2с
+}
+
+_WEAK_WORDS = {
+    # English
+    "a", "an", "the", "in", "on", "at", "to", "for", "of", "by", "with", "from",
+    "into", "onto", "upon", "about", "as", "or", "and", "but", "nor", "yet", "so",
+    "if", "that", "than", "is", "are", "was", "were", "be", "am", "has", "have", "had",
+    "do", "does", "did", "can", "will", "may", "my", "your", "his", "her", "its", "our",
+    "their", "this", "these", "those", "it", "he", "she", "we", "they", "you", "who", "not", "no",
+    # Russian
+    "в", "во", "на", "с", "со", "к", "ко", "у", "о", "об", "обо", "от", "ото", "до",
+    "за", "из", "изо", "по", "под", "подо", "над", "при", "про", "без", "безо", "для",
+    "через", "сквозь", "между", "среди", "перед", "после", "около", "вокруг", "вместо",
+    "кроме", "и", "а", "но", "да", "или", "либо", "ни", "не", "бы", "б", "же", "ж",
+    "ли", "ль", "то", "что", "как", "где", "кто", "чей", "мой", "твой", "наш", "ваш",
+    "его", "её", "ее", "их", "это", "этот", "эта", "эти", "тот", "та", "те", "вот",
+    "вон", "так", "уже", "еще", "ещё", "тут", "там", "сам", "она", "они", "оно", "мы",
+    "вы", "ты", "я",
+    # Ukrainian
+    "у", "в", "на", "з", "із", "зі", "до", "від", "за", "по", "під", "над", "при", "про",
+    "без", "для", "через", "між", "і", "й", "та", "але", "або", "чи", "не", "ні", "би",
+    "б", "же", "ж", "це", "цей", "ця", "ці", "той", "та", "те", "ті", "що", "як", "де",
+    "хто", "мій", "твій", "наш", "ваш", "його", "її", "їх", "він", "вона", "вони", "воно",
+    "ми", "ви", "ти", "я",
+    # German
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "eines",
+    "in", "im", "an", "am", "auf", "aus", "bei", "mit", "nach", "seit", "von", "vom",
+    "zu", "zum", "zur", "für", "gegen", "ohne", "um", "durch", "über", "unter", "vor",
+    "hinter", "neben", "zwischen", "und", "oder", "aber", "denn", "sondern", "nicht",
+    "kein", "keine", "ich", "du", "er", "sie", "es", "wir", "ihr", "mein", "dein", "sein",
+    "unser", "euer",
+    # French
+    "le", "la", "les", "un", "une", "des", "du", "au", "aux", "de", "à", "en", "dans",
+    "sur", "sous", "par", "pour", "avec", "sans", "chez", "vers", "entre", "et", "ou",
+    "mais", "donc", "car", "ni", "ne", "pas", "je", "tu", "il", "elle", "on", "nous",
+    "vous", "ils", "elles", "ce", "cet", "cette", "ces", "mon", "ma", "mes", "ton", "ta",
+    "tes", "son", "sa", "ses", "qui", "que",
+    # Spanish
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "al", "del", "de", "en",
+    "a", "por", "para", "con", "sin", "sobre", "entre", "hacia", "desde", "hasta",
+    "y", "e", "o", "u", "pero", "sino", "ni", "no", "que", "yo", "tú", "él", "ella",
+    "nos", "se", "me", "te", "le", "les", "lo", "mi", "tu", "su", "mis", "tus", "sus",
+    "este", "esta", "ese", "esa",
+    # Portuguese
+    "o", "a", "os", "as", "um", "uma", "uns", "umas", "do", "da", "dos", "das",
+    "no", "na", "nos", "nas", "ao", "aos", "à", "às", "de", "em", "por", "para",
+    "com", "sem", "sob", "sobre", "entre", "e", "ou", "mas", "nem", "não", "que",
+    "eu", "tu", "ele", "ela", "nós", "se", "me", "te", "lhe", "meu", "minha", "seu",
+    "sua", "este", "esta", "esse", "essa",
+    # Italian
+    "il", "lo", "la", "i", "gli", "le", "un", "uno", "una", "del", "dello", "della",
+    "dei", "degli", "delle", "al", "allo", "alla", "dal", "nel", "sul", "col", "di",
+    "a", "da", "in", "con", "su", "per", "tra", "fra", "e", "ed", "o", "ma", "né",
+    "non", "che", "chi", "io", "tu", "lui", "lei", "noi", "voi", "loro", "mi", "ti",
+    "si", "ci", "vi", "mio", "tuo", "suo",
+    # Turkish
+    "ve", "ile", "ama", "fakat", "veya", "yada", "için", "gibi", "kadar", "daha",
+    "en", "çok", "az", "bir", "bu", "şu", "o", "biz", "siz", "onlar", "bunu", "şunu",
+    "onu", "buna", "şuna", "ona", "de", "da", "te", "ta", "mi", "mı", "mu", "mü",
+    "çünkü", "oysa", "madem", "hangi", "nasıl", "neden", "niçin",
+    # Polish
+    "w", "we", "z", "ze", "na", "do", "od", "o", "u", "po", "za", "pod", "nad",
+    "przy", "przez", "przed", "bez", "dla", "między", "i", "a", "ale", "lecz", "lub",
+    "albo", "czy", "ani", "nie", "to", "ten", "ta", "te", "że", "jak", "co", "kto",
+    "gdzie", "mój", "twój", "nasz", "wasz", "jego", "jej", "ich", "ja", "ty", "on",
+    "ona", "ono", "my", "wy", "oni", "one",
+}
+
+
+def _to_bool_opt(val, default=True):
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("true", "1", "yes", "on"):
+        return True
+    if s in ("false", "0", "no", "off"):
+        return False
+    return default
+
+
+def _parse_sub_options(source, is_form=False):
+    """Извлекает настройки Smart Subtitles из request.form или JSON-объекта."""
+    opts = dict(DEFAULT_SUB_OPTIONS)
+    raw = None
+    if source is None:
+        return opts
+
+    if is_form:
+        sub_json = source.get("sub_options")
+        if sub_json:
+            try:
+                raw = json.loads(sub_json)
+            except Exception:
+                raw = {}
+        else:
+            raw = {}
+        flat_map = {
+            "split_mode": source.get("sub_split_mode"),
+            "max_words": source.get("max_words_per_sub"),
+            "max_chars": source.get("max_chars_per_sub"),
+            "smart_layout": source.get("sub_smart_layout"),
+            "text_case": source.get("sub_text_case"),
+            "strip_period": source.get("sub_strip_period"),
+            "strip_comma": source.get("sub_strip_comma"),
+            "enforce_brand": source.get("sub_enforce_brand"),
+            "gap_fill": source.get("sub_gap_fill"),
+        }
+        for k, v in flat_map.items():
+            if v is not None and k not in raw:
+                raw[k] = v
+    else:
+        sub_obj = source.get("sub_options")
+        raw = dict(sub_obj) if isinstance(sub_obj, dict) else {}
+        if "max_words_per_sub" in source and "max_words" not in raw:
+            raw["max_words"] = source.get("max_words_per_sub")
+        if "max_chars_per_sub" in source and "max_chars" not in raw:
+            raw["max_chars"] = source.get("max_chars_per_sub")
+
+    if raw.get("split_mode") in ("words", "chars"):
+        opts["split_mode"] = raw["split_mode"]
+    try:
+        opts["max_words"] = max(0, int(raw.get("max_words", opts["max_words"]) or 0))
+    except (ValueError, TypeError):
+        opts["max_words"] = 0
+    try:
+        opts["max_chars"] = max(0, int(raw.get("max_chars", opts["max_chars"]) or 0))
+    except (ValueError, TypeError):
+        opts["max_chars"] = 0
+
+    if raw.get("text_case") in ("original", "uppercase", "capitalize", "lowercase"):
+        opts["text_case"] = raw["text_case"]
+
+    for b_key in ("smart_layout", "strip_period", "strip_comma", "enforce_brand", "gap_fill"):
+        if b_key in raw and raw[b_key] is not None:
+            opts[b_key] = _to_bool_opt(raw[b_key], opts[b_key])
+
+    return opts
+
+
+def _normalize_sub_options(max_words=0, sub_options=None):
+    """Объединяет sub_options с legacy-параметром max_words."""
+    opts = dict(DEFAULT_SUB_OPTIONS)
+    if isinstance(sub_options, dict):
+        opts.update(sub_options)
+    elif max_words and int(max_words) > 0:
+        opts["max_words"] = int(max_words)
+        opts["split_mode"] = "words"
+    return opts
+
+
+def _is_turkish_text(text, lang=""):
+    lang_norm = (lang or "").strip().lower().split("-")[0]
+    if lang_norm == "tr":
+        return True
+    return bool(re.search(r"[ıİğüşöçĞÜŞÖÇ]", text or ""))
+
+
+def _tr_upper(text):
+    return (text or "").replace("i", "İ").replace("ı", "I").upper()
+
+
+def _tr_lower(text):
+    return (text or "").replace("I\u0307", "i").replace("İ", "i").replace("I", "ı").lower()
+
+
+def _apply_text_case(text, lang="", case_mode="original"):
+    """Форматирует регистр с поддержкой правил турецкого языка (i->İ, ı->I, İ->i, I->ı)."""
+    if not text or case_mode == "original":
+        return text or ""
+    is_tr = _is_turkish_text(text, lang)
+
+    if case_mode == "uppercase":
+        return _tr_upper(text) if is_tr else text.upper()
+
+    if case_mode == "lowercase":
+        return _tr_lower(text) if is_tr else text.lower()
+
+    if case_mode == "capitalize":
+        parts = re.split(r"(\s+)", text)
+        out = []
+        for part in parts:
+            if not part or part.isspace():
+                out.append(part)
+                continue
+            def _cap_first(m):
+                ch = m.group(2)
+                return m.group(1) + (_tr_upper(ch) if is_tr else ch.upper())
+            out.append(re.sub(r"^([^\w]*?)([^\W\d_])", _cap_first, part, count=1))
+        return "".join(out)
+
+    return text
+
+
+def _clean_apostrophe_spaces(text):
+    """Убирает лишние пробелы вокруг апострофов (c 'est -> c'est, l 'alphabet -> l'alphabet)."""
+    if not text:
+        return ""
+    for _ in range(2):
+        text = re.sub(r"([^\W\d_])\s+(['’ʻ])\s*([^\W\d_])", r"\1\2\3", text)
+        text = re.sub(r"([^\W\d_])(['’ʻ])\s+([^\W\d_])", r"\1\2\3", text)
+    return text
+
+
+def _clean_trailing_punctuation(text, strip_period=True, strip_comma=True):
+    """
+    Убирает точку (и 。) / запятую (, ; — – - 、) на конце субтитра.
+    Точки/запятые в середине фразы и многоточие (... / …) сохраняются.
+    """
+    t = (text or "").strip()
+    if not t:
+        return ""
+    for _ in range(2):
+        prev = t
+        if strip_period and not t.endswith("...") and not t.endswith("…"):
+            t = re.sub(r"[\.。]+$", "", t).strip()
+        if strip_comma:
+            t = re.sub(r"[,;—–\-、]+$", "", t).strip()
+        if t == prev:
+            break
+    return t
+
+
+def _enforce_brand_rules(text, case_mode="original"):
+    """Нормализует упоминания бренда Logic Like / Логик Лайк согласно регистру."""
+    if not text:
+        return ""
+    is_upper = (case_mode == "uppercase")
+    target_ru = "ЛОГИК ЛАЙК" if is_upper else "Логик Лайк"
+    target_en = "LOGIC LIKE" if is_upper else "Logic Like"
+    text = re.sub(
+        r"(?<![^\W\d_])(логик\s*лайк[а-яё]*|логиклайк[а-яё]*)(?![^\W\d_])",
+        target_ru,
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"(?<![^\W\d_])(logic\s*like|logiclike)(?![^\W\d_])",
+        target_en,
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
+
+def _format_subtitle_text(text, lang="", sub_options=None):
+    """Применяет все правила форматирования текста к одной реплике субтитров."""
+    opts = _normalize_sub_options(0, sub_options)
+    case_mode = opts.get("text_case", "original")
+    res = _apply_text_case(text or "", lang=lang, case_mode=case_mode)
+    res = _clean_apostrophe_spaces(res)
+    res = _clean_trailing_punctuation(
+        res,
+        strip_period=opts.get("strip_period", True),
+        strip_comma=opts.get("strip_comma", True),
+    )
+    if opts.get("enforce_brand", True):
+        res = _enforce_brand_rules(res, case_mode=case_mode)
+    return res.strip()
+
+
+_WORD_EDGE_ALLOWED_RE = re.compile(r"[^\W\d_]|['’ʻ]")
+
+
+def _strip_word_edge_punct(word):
+    if not word:
+        return ""
+    start = 0
+    end = len(word)
+    while start < end and not _WORD_EDGE_ALLOWED_RE.match(word[start]):
+        start += 1
+    while end > start and not _WORD_EDGE_ALLOWED_RE.match(word[end - 1]):
+        end -= 1
+    return word[start:end]
+
+
+def _is_cjk_non_korean(text):
+    return bool(re.search(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]", text or ""))
+
+
+def _is_weak_word(word):
+    """Проверяет, является ли слово коротким/служебным (предлог, союз, артикль), которое нельзя оставлять висячим."""
+    cleaned = _strip_word_edge_punct(word)
+    if not cleaned:
+        return False
+    if _is_cjk_non_korean(cleaned):
+        return False
+    if len(cleaned) <= 2:
+        return True
+    return cleaned.lower() in _WEAK_WORDS or _tr_lower(cleaned) in _WEAK_WORDS
+
+
+def _ends_with_sentence_boundary(word):
+    return bool(re.search(r'[.!?。！？]["\'»”)\]]*$', (word or "").strip()))
+
+
+def _ends_with_clause_boundary(word):
+    return bool(re.search(r'([,;:—–\-]|、)["\'»”)\]]*$', (word or "").strip()))
+
+
+def _join_chunk_words(words):
+    out = ""
+    for w in words:
+        t = (w.get("text") or "").strip()
+        if not t:
+            continue
+        if not out:
+            out = t
+        elif _is_cjk_non_korean(out[-1]) and _is_cjk_non_korean(t[0]):
+            out += t
+        else:
+            out += " " + t
+    return out
+
+
+def _chunk_words_smart(all_words, max_words=0, max_chars=0, smart_layout=True, gap_fill=True, max_gap_fill=1.2):
+    """
+    Умная разбивка слов на субтитры (порт движка ae-submarker):
+    - Границы предложений (.!?。！？)
+    - Паузы > 0.65с между словами
+    - Границы клауз (,;:—–-、) после минимум половины лимита слов
+    - Запрет висячих предлогов/союзов на 10 языках (перенос до 2 слабых слов в следующий субтитр)
+    - Бесшовная склейка пауз до 1.2с
+    """
+    valid_words = [
+        {"text": (w.get("text") or "").strip(), "start": float(w.get("start", 0.0)), "end": float(w.get("end", 0.0))}
+        for w in (all_words or [])
+        if (w.get("text") or "").strip()
+    ]
+    if not valid_words:
+        return []
+
+    if (not max_words or max_words <= 0) and (not max_chars or max_chars <= 0):
+        max_words = 8
+
+    chunks = []
+    chunk = []
+    char_len = 0
+
+    for w in valid_words:
+        if chunk:
+            prev = chunk[-1]
+            is_sentence_end = _ends_with_sentence_boundary(prev["text"])
+            is_pause = (w["start"] - prev["end"]) > 0.65
+            min_words_for_clause = max(2, (max_words or 6) // 2)
+            is_clause_end = bool(
+                smart_layout
+                and _ends_with_clause_boundary(prev["text"])
+                and len(chunk) >= min_words_for_clause
+            )
+            if is_sentence_end or is_pause or is_clause_end:
+                chunks.append({
+                    "start": chunk[0]["start"],
+                    "end": chunk[-1]["end"],
+                    "text": _join_chunk_words(chunk),
+                })
+                chunk = []
+                char_len = 0
+
+        projected_len = char_len + (1 if chunk else 0) + len(w["text"])
+        exceeds_words = bool(max_words and max_words > 0 and len(chunk) >= max_words)
+        exceeds_chars = bool(max_chars and max_chars > 0 and projected_len > max_chars and len(chunk) > 0)
+
+        if exceeds_words or exceeds_chars:
+            carry_over = []
+            if smart_layout and max_words != 1:
+                popped = 0
+                while len(chunk) >= 2 and popped < 2 and _is_weak_word(chunk[-1]["text"]):
+                    carry_over.insert(0, chunk.pop())
+                    popped += 1
+            chunks.append({
+                "start": chunk[0]["start"],
+                "end": chunk[-1]["end"],
+                "text": _join_chunk_words(chunk),
+            })
+            chunk = carry_over
+            char_len = len(_join_chunk_words(chunk)) if chunk else 0
+
+        if chunk:
+            if _is_cjk_non_korean(chunk[-1]["text"][-1]) and _is_cjk_non_korean(w["text"][0]):
+                char_len += len(w["text"])
+            else:
+                char_len += 1 + len(w["text"])
+        else:
+            char_len = len(w["text"])
+        chunk.append(w)
+
+    if chunk:
+        chunks.append({
+            "start": chunk[0]["start"],
+            "end": chunk[-1]["end"],
+            "text": _join_chunk_words(chunk),
+        })
+
+    if gap_fill and len(chunks) > 1:
+        for i in range(len(chunks) - 1):
+            gap = chunks[i + 1]["start"] - chunks[i]["end"]
+            if gap > 0:
+                chunks[i]["end"] += min(gap, max_gap_fill)
+
+    return chunks
+
+
+def _render_srt_cues(cues, lang="", sub_options=None):
+    """Форматирует список реплик {start, end, text} в валидный SRT с очисткой текста."""
+    lines = []
+    idx = 1
+    for cue in cues:
+        formatted = _format_subtitle_text(cue.get("text", ""), lang=lang, sub_options=sub_options)
+        if not formatted:
+            continue
+        lines.append(str(idx))
+        lines.append(f"{_fmt_srt_time(cue['start'])} --> {_fmt_srt_time(cue['end'])}")
+        lines.append(formatted)
+        lines.append("")
+        idx += 1
+    return "\n".join(lines)
+
+
 def _parse_alignment_to_words(alignment):
     """
     Группирует посимвольные тайминги ElevenLabs в слова с границами.
@@ -3331,61 +3801,47 @@ def _parse_alignment_to_words(alignment):
     return words
 
 
-def _build_dynamic_srt_from_words(words, max_words=0):
-    """
-    Строит форматированный SRT из списка слов с таймингами.
-    Если max_words == 0, группирует по знакам препинания (. ! ?) или до 8 слов.
-    Если max_words > 0, группирует по max_words слов.
-    """
+def _build_dynamic_srt_from_words(words, max_words=0, lang="", sub_options=None):
+    """Строит форматированный SRT из списка слов с таймингами через Smart Subtitles Engine."""
     if not words:
         return ""
-        
-    chunks = []
-    current_chunk = []
-    
-    for w in words:
-        current_chunk.append(w)
-        text = w["text"]
-        
-        end_chunk = False
-        if max_words > 0:
-            if len(current_chunk) >= max_words:
-                end_chunk = True
-        else:
-            has_ending_punc = any(text.endswith(p) for p in [".", "!", "?", "...", "»"])
-            if has_ending_punc or len(current_chunk) >= 8:
-                end_chunk = True
-                
-        if end_chunk:
-            chunks.append(current_chunk)
-            current_chunk = []
-            
-    if current_chunk:
-        chunks.append(current_chunk)
-        
-    lines = []
-    for idx, chunk in enumerate(chunks, start=1):
-        start_time = chunk[0]["start"]
-        end_time = chunk[-1]["end"]
-        chunk_text = " ".join(w["text"] for w in chunk)
-        
-        lines.append(str(idx))
-        lines.append(f"{_fmt_srt_time(start_time)} --> {_fmt_srt_time(end_time)}")
-        lines.append(chunk_text)
-        lines.append("")
-        
-    return "\n".join(lines)
+
+    opts = _normalize_sub_options(max_words, sub_options)
+    if opts["split_mode"] == "chars" and opts["max_chars"] > 0:
+        eff_max_words = 0
+        eff_max_chars = opts["max_chars"]
+    elif opts["max_words"] > 0:
+        eff_max_words = opts["max_words"]
+        eff_max_chars = 0
+    else:
+        eff_max_words = 8
+        eff_max_chars = 0
+
+    chunks = _chunk_words_smart(
+        words,
+        max_words=eff_max_words,
+        max_chars=eff_max_chars,
+        smart_layout=opts["smart_layout"],
+        gap_fill=opts["gap_fill"],
+    )
+    return _render_srt_cues(chunks, lang=lang, sub_options=opts)
 
 
-def _split_segments_to_dynamic_srt(segments, max_words=0):
-    """Генерирует SRT из сегментов [{start, end, text}], опционально разбивая по max_words с весами по длине слов."""
+def _split_segments_to_dynamic_srt(segments, max_words=0, lang="", sub_options=None):
+    """Генерирует SRT из сегментов [{start, end, text}] с поддержкой Smart Subtitles."""
     if not segments:
         return ""
 
-    if max_words > 0:
+    opts = _normalize_sub_options(max_words, sub_options)
+    wants_split = (
+        (opts["split_mode"] == "chars" and opts["max_chars"] > 0)
+        or (opts["split_mode"] == "words" and opts["max_words"] > 0)
+    )
+
+    if wants_split:
         all_words = []
         for seg in segments:
-            text = (seg.get("text") or "").strip()
+            text = _clean_apostrophe_spaces((seg.get("text") or "").strip())
             if not text:
                 continue
             words_in_seg = text.split()
@@ -3408,25 +3864,31 @@ def _split_segments_to_dynamic_srt(segments, max_words=0):
                 })
                 cursor += word_dur
 
-        return _build_dynamic_srt_from_words(all_words, max_words)
+        return _build_dynamic_srt_from_words(all_words, opts["max_words"], lang=lang, sub_options=opts)
 
-    lines = []
-    idx = 1
+    cues = []
     for seg in segments:
         text = (seg.get("text") or "").strip()
         if not text:
             continue
-        lines.append(str(idx))
-        lines.append(f"{_fmt_srt_time(float(seg.get('start', 0.0)))} --> {_fmt_srt_time(float(seg.get('end', 0.0)))}")
-        lines.append(text)
-        lines.append("")
-        idx += 1
-    return "\n".join(lines)
+        cues.append({
+            "start": float(seg.get("start", 0.0)),
+            "end": float(seg.get("end", 0.0)),
+            "text": text,
+        })
+
+    if opts.get("gap_fill", True) and len(cues) > 1:
+        for i in range(len(cues) - 1):
+            gap = cues[i + 1]["start"] - cues[i]["end"]
+            if gap > 0:
+                cues[i]["end"] += min(gap, 1.2)
+
+    return _render_srt_cues(cues, lang=lang, sub_options=opts)
 
 
-def _split_srt_text_by_max_words(srt_text, max_words):
-    """Разбивает существующий SRT-текст на более короткие блоки по max_words слов."""
-    if not srt_text or max_words <= 0:
+def _split_srt_text_by_max_words(srt_text, max_words=0, lang="", sub_options=None):
+    """Разбивает и форматирует существующий SRT-текст через Smart Subtitles Engine."""
+    if not srt_text:
         return srt_text
 
     normalized = srt_text.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -3454,12 +3916,12 @@ def _split_srt_text_by_max_words(srt_text, max_words):
 
     if not segments:
         return srt_text
-    return _split_segments_to_dynamic_srt(segments, max_words)
+    return _split_segments_to_dynamic_srt(segments, max_words, lang=lang, sub_options=sub_options)
 
 
-def _build_hybrid_srt(segments, output_path, max_words_per_sub=0):
-    """Генерирует SRT-файл из переведённых сегментов с возможностью динамического разбиения."""
-    srt_content = _split_segments_to_dynamic_srt(segments, max_words_per_sub)
+def _build_hybrid_srt(segments, output_path, max_words_per_sub=0, lang="", sub_options=None):
+    """Генерирует SRT-файл из переведённых сегментов с поддержкой Smart Subtitles."""
+    srt_content = _split_segments_to_dynamic_srt(segments, max_words_per_sub, lang=lang, sub_options=sub_options)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(srt_content)
 
@@ -3467,7 +3929,7 @@ def _build_hybrid_srt(segments, output_path, max_words_per_sub=0):
 
 # ─── Фоновая логика дубляжа ─────────────────────────────────────────────
 
-def _run_dubbing_batch(session_id, file_path, content_type, api_key, source_lang, num_speakers, lang_list, drop_bg_audio, highest_res, max_words_per_sub=0, create_subtitles=True, dubbing_mode="v2", cloning_strength=7.0, disable_voice_cloning=False, use_profanity_filter=False, isolate_voice=False, glossary=None):
+def _run_dubbing_batch(session_id, file_path, content_type, api_key, source_lang, num_speakers, lang_list, drop_bg_audio, highest_res, max_words_per_sub=0, create_subtitles=True, dubbing_mode="v2", cloning_strength=7.0, disable_voice_cloning=False, use_profanity_filter=False, isolate_voice=False, glossary=None, sub_options=None):
     """Запускает дубляж для всех языков параллельно (единый проект для v2), затем опрашивает статус."""
     headers = {"xi-api-key": api_key}
 
@@ -3555,7 +4017,7 @@ def _run_dubbing_batch(session_id, file_path, content_type, api_key, source_lang
                 # Скачиваем субтитры
                 has_srt = False
                 if create_subtitles:
-                    has_srt = _download_dubbed_transcript(dubbing_id, lang, headers, session_dir, max_words_per_sub, language_id=language_id, is_v2_project=is_v2)
+                    has_srt = _download_dubbed_transcript(dubbing_id, lang, headers, session_dir, max_words_per_sub, language_id=language_id, is_v2_project=is_v2, sub_options=sub_options)
 
                 # Скачиваем аудио/медиафайл
                 downloaded_ext = _download_dubbed_audio(dubbing_id, lang, headers, session_dir, language_id=language_id, is_v2_project=is_v2)
@@ -3919,9 +4381,14 @@ def _download_dubbed_audio(dubbing_id, lang, headers, output_dir, language_id=No
     return None
 
 
-def _download_dubbed_transcript(dubbing_id, lang, headers, output_dir, max_words_per_sub=0, language_id=None, is_v2_project=False):
-    """Скачать субтитры SRT для Dubbing v2 и v1 с поддержкой динамической разбивки (max_words_per_sub)."""
+def _download_dubbed_transcript(dubbing_id, lang, headers, output_dir, max_words_per_sub=0, language_id=None, is_v2_project=False, sub_options=None):
+    """Скачать субтитры SRT для Dubbing v2 и v1 с поддержкой Smart Subtitles."""
     out_path = os.path.join(output_dir, f"subs_{lang}.srt")
+    opts = _normalize_sub_options(max_words_per_sub, sub_options)
+    needs_word_level = (
+        (opts["split_mode"] == "chars" and opts["max_chars"] > 0)
+        or (opts["split_mode"] == "words" and opts["max_words"] > 0)
+    )
 
     # 1. Dubbing v2 Project Transcript (через /language/)
     if is_v2_project and language_id:
@@ -3933,39 +4400,28 @@ def _download_dubbed_transcript(dubbing_id, lang, headers, output_dir, max_words
                 try:
                     data = resp.json()
                     srt_content = None
-                    if max_words_per_sub and max_words_per_sub > 0:
-                        srt_content = _build_dynamic_srt(data, max_words_per_sub)
-                        if not srt_content:
-                            segs = []
-                            for seg in data.get("segments", []):
-                                text = (seg.get("translation") or seg.get("text") or seg.get("source_text") or "").strip()
-                                if text:
-                                    segs.append({
-                                        "start": float(seg.get("start_s", seg.get("start", 0))),
-                                        "end": float(seg.get("end_s", seg.get("end", 0))),
-                                        "text": text,
-                                    })
-                            srt_content = _split_segments_to_dynamic_srt(segs, max_words_per_sub)
-                    else:
-                        segments = data.get("segments", [])
-                        srt_lines = []
-                        for i, seg in enumerate(segments, 1):
-                            start_time = _fmt_srt_time(seg.get("start_s", seg.get("start", 0)))
-                            end_time = _fmt_srt_time(seg.get("end_s", seg.get("end", 0)))
+                    if needs_word_level:
+                        srt_content = _build_dynamic_srt(data, opts["max_words"], lang=lang, sub_options=opts)
+
+                    if not srt_content:
+                        segs = []
+                        for seg in data.get("segments", []):
                             text = (seg.get("translation") or seg.get("text") or seg.get("source_text") or "").strip()
                             if text:
-                                srt_lines.append(f"{i}\n{start_time} --> {end_time}\n{text}\n")
-                        srt_content = "\n".join(srt_lines)
+                                segs.append({
+                                    "start": float(seg.get("start_s", seg.get("start", 0))),
+                                    "end": float(seg.get("end_s", seg.get("end", 0))),
+                                    "text": text,
+                                })
+                        srt_content = _split_segments_to_dynamic_srt(segs, opts["max_words"], lang=lang, sub_options=opts)
 
                     if srt_content:
                         with open(out_path, "w", encoding="utf-8") as f:
                             f.write(srt_content)
-                        print(f"[SUCCESS] v2 SRT saved for {lang} (max_words={max_words_per_sub})")
+                        print(f"[SUCCESS] v2 SRT saved for {lang} (mode={opts['split_mode']}, max_words={opts['max_words']}, max_chars={opts['max_chars']})")
                         return True
                 except ValueError:
-                    srt_text = resp.text
-                    if max_words_per_sub and max_words_per_sub > 0:
-                        srt_text = _split_srt_text_by_max_words(srt_text, max_words_per_sub)
+                    srt_text = _split_srt_text_by_max_words(resp.text, opts["max_words"], lang=lang, sub_options=opts)
                     with open(out_path, "w", encoding="utf-8") as f:
                         f.write(srt_text)
                     print(f"[SUCCESS] Downloaded v2 SRT transcript for {lang}")
@@ -3976,11 +4432,11 @@ def _download_dubbed_transcript(dubbing_id, lang, headers, output_dir, max_words
     # 2. Legacy endpoint (v1 или fallback)
     url = f"{ELEVENLABS_BASE}/dubbing/{dubbing_id}/transcript/{lang}"
     try:
-        if max_words_per_sub and max_words_per_sub > 0:
+        if needs_word_level:
             try:
                 resp_json = http_requests.get(url, headers=headers, timeout=30, params={"format_type": "json"})
                 if resp_json.status_code == 200 and len(resp_json.content) > 10:
-                    srt_content = _build_dynamic_srt(resp_json.json(), max_words_per_sub)
+                    srt_content = _build_dynamic_srt(resp_json.json(), opts["max_words"], lang=lang, sub_options=opts)
                     if srt_content:
                         with open(out_path, "w", encoding="utf-8") as f:
                             f.write(srt_content)
@@ -3990,37 +4446,19 @@ def _download_dubbed_transcript(dubbing_id, lang, headers, output_dir, max_words
 
         resp = http_requests.get(url, headers=headers, timeout=30, params={"format_type": "srt"})
         if resp.status_code == 200 and len(resp.content) > 10:
-            if max_words_per_sub and max_words_per_sub > 0:
-                srt_text = _split_srt_text_by_max_words(resp.text, max_words_per_sub)
-                with open(out_path, "w", encoding="utf-8") as f:
-                    f.write(srt_text)
-            else:
-                with open(out_path, "wb") as f:
-                    f.write(resp.content)
+            srt_text = _split_srt_text_by_max_words(resp.text, opts["max_words"], lang=lang, sub_options=opts)
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(srt_text)
             return True
     except Exception:
         pass
     return False
 
 
-def _build_dynamic_srt(data, max_words):
-    """Собрать SRT из JSON-ответа ElevenLabs, группируя слова по max_words.
-    
-    JSON-структура ElevenLabs:
-    {
-      "utterances": [
-        {
-          "words": [
-            {"text": "Hello", "start_s": 0.14, "end_s": 0.55},
-            ...
-          ]
-        }
-      ]
-    }
-    """
+def _build_dynamic_srt(data, max_words=0, lang="", sub_options=None):
+    """Собрать SRT из JSON-ответа ElevenLabs через Smart Subtitles Engine."""
     all_words = []
 
-    # Извлекаем все слова из всех utterances
     utterances = data.get("utterances", data.get("segments", []))
     if not utterances and isinstance(data, list):
         utterances = data
@@ -4037,24 +4475,7 @@ def _build_dynamic_srt(data, max_words):
     if not all_words:
         return None
 
-    # Группируем слова по max_words
-    segments = []
-    for i in range(0, len(all_words), max_words):
-        chunk = all_words[i : i + max_words]
-        seg_start = chunk[0]["start"]
-        seg_end = chunk[-1]["end"]
-        seg_text = " ".join(w["text"] for w in chunk)
-        segments.append((seg_start, seg_end, seg_text))
-
-    # Генерируем SRT
-    lines = []
-    for idx, (start, end, text) in enumerate(segments, start=1):
-        lines.append(str(idx))
-        lines.append(f"{_fmt_srt_time(start)} --> {_fmt_srt_time(end)}")
-        lines.append(text)
-        lines.append("")
-
-    return "\n".join(lines)
+    return _build_dynamic_srt_from_words(all_words, max_words=max_words, lang=lang, sub_options=sub_options)
 
 
 def _fmt_srt_time(seconds):

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ElevenLabs Dubbing & Audio Translator — 24 Языка (v4 Pro)</title>
-    <meta name="description" content="Автоматический дубляж аудио и видео на 24 языка через ElevenLabs API с поддержкой Eleven v4 и Dubbing v2">
+    <title>ElevenLabs Dubbing & Audio Translator — 24 Языка (v4.1 Pro)</title>
+    <meta name="description" content="Автоматический дубляж аудио и видео на 24 языка через ElevenLabs API с поддержкой Eleven v4, Dubbing v2 и Smart Subtitles">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -17,8 +17,8 @@
             <div class="logo">
                 <div class="logo-icon">🎙️</div>
                 <div>
-                    <h1>ElevenLabs Dubbing <span style="font-size: 0.6em; background: linear-gradient(135deg, #3b82f6, #8b5cf6); padding: 2px 8px; border-radius: 6px; vertical-align: middle; font-weight: 800; color: #fff;">v4.0 Pro</span></h1>
-                    <p class="subtitle">Дубляж и озвучка на 24 языка с Eleven v4, Scribe v2, Text-to-Dialogue и Dubbing v2</p>
+                    <h1>ElevenLabs Dubbing <span style="font-size: 0.6em; background: linear-gradient(135deg, #3b82f6, #8b5cf6); padding: 2px 8px; border-radius: 6px; vertical-align: middle; font-weight: 800; color: #fff;">v4.1 Pro</span></h1>
+                    <p class="subtitle">Дубляж и озвучка на 24 языка с Eleven v4, Scribe v2, Dubbing v2 и Smart Subtitles</p>
                 </div>
             </div>
             <div class="mode-toggle" id="mode-toggle">
@@ -240,33 +240,87 @@
                     <input type="text" id="dubbing-glossary" class="glossary-input" placeholder="Например: LogicLike, Antigravity, ElevenLabs">
                 </div>
 
-                <!-- Subtitle segmentation settings -->
-                <div class="subtitle-settings" style="margin-top: 15px; padding: 14px; background: rgba(255,255,255,0.05); border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
-                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
-                        <span style="font-size: 18px;">📝</span>
-                        <div>
-                            <div style="font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.95);">Динамические субтитры</div>
-                            <div style="font-size: 12px; color: rgba(255,255,255,0.5);">Разбивка SRT на короткие фразы для динамичного отображения</div>
+                <!-- Smart Subtitles settings (Dubbing) -->
+                <div class="subtitle-settings smart-sub-card smart-sub-dubbing" style="margin-top: 15px;">
+                    <div class="smart-sub-header">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <span style="font-size: 20px;">🎯</span>
+                            <div>
+                                <div style="font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.96);">Умные субтитры (Smart Subtitles)</div>
+                                <div style="font-size: 12px; color: rgba(255,255,255,0.55);">Умный перенос на 10 языках, турецкая İ/I, правила точки/запятой и бренда</div>
+                            </div>
+                        </div>
+                        <div class="smart-sub-tabs" id="dubbing-sub-mode-tabs">
+                            <button type="button" class="smart-sub-tab active" data-split-mode="words">📝 По словам</button>
+                            <button type="button" class="smart-sub-tab" data-split-mode="chars">🔤 По символам</button>
                         </div>
                     </div>
 
-                    <div style="display: flex; align-items: center; gap: 12px;">
-                        <label style="font-size: 13px; color: rgba(255,255,255,0.7); white-space: nowrap; min-width: 120px;">Слов в субтитре:</label>
-                        <input type="range" id="max-words-per-sub" min="0" max="8" value="0" step="1"
-                               style="flex: 1; accent-color: #a78bfa; cursor: pointer;">
-                        <span id="words-per-sub-label"
-                              style="font-size: 13px; font-weight: 600; min-width: 90px; text-align: center;
-                                     padding: 4px 10px; border-radius: 6px;
-                                     background: rgba(167,139,250,0.15); color: #a78bfa;">
-                            Оригинал
-                        </span>
-                    </div>
+                    <div id="dubbing-subtitle-controls-wrapper" class="smart-sub-body">
+                        <div id="dubbing-sub-words-row" class="smart-sub-slider-row">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.75); white-space: nowrap; min-width: 125px;">Слов в субтитре:</label>
+                            <input type="range" id="max-words-per-sub" min="0" max="10" value="0" step="1" style="flex: 1; accent-color: #a78bfa; cursor: pointer;">
+                            <span id="words-per-sub-label" class="smart-sub-badge">Оригинал</span>
+                        </div>
 
-                    <div id="subtitle-preview" style="margin-top: 10px; padding: 10px 12px; border-radius: 6px;
-                         background: rgba(0,0,0,0.3); font-family: monospace; font-size: 12px; line-height: 1.6;
-                         color: rgba(255,255,255,0.6); display: none;">
-                        <div style="color: rgba(255,255,255,0.35); margin-bottom: 4px;">Предпросмотр (пример):</div>
-                        <div id="subtitle-preview-text"></div>
+                        <div id="dubbing-sub-chars-row" class="smart-sub-chars-row hidden">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.75); white-space: nowrap; min-width: 125px;">Макс. символов:</label>
+                            <div class="smart-sub-char-pills" id="dubbing-sub-char-pills">
+                                <button type="button" class="smart-sub-char-pill" data-chars="12">12</button>
+                                <button type="button" class="smart-sub-char-pill active" data-chars="18">18</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="25">25</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="35">35</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="55">55</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="75">75</button>
+                            </div>
+                            <span id="dubbing-chars-per-sub-label" class="smart-sub-badge">18 симв.</span>
+                        </div>
+
+                        <div class="smart-sub-case-row">
+                            <label for="dubbing-sub-text-case" style="font-size: 13px; color: rgba(255,255,255,0.75); min-width: 125px;">Регистр текста:</label>
+                            <select id="dubbing-sub-text-case" class="smart-sub-select">
+                                <option value="original">Как в тексте (Оригинал)</option>
+                                <option value="uppercase">ВСЕ ЗАГЛАВНЫЕ (ABC / турецкая İ)</option>
+                                <option value="capitalize">С Заглавной Каждое Слово (Abc)</option>
+                                <option value="lowercase">все строчные (abc / турецкая ı)</option>
+                            </select>
+                        </div>
+
+                        <div class="smart-sub-rules-grid">
+                            <label class="smart-sub-rule" title="Не оставляет предлоги и союзы в конце субтитра (10 языков: RU, EN, TR, FR, DE, ES, PT, IT, UK, PL), делит по паузам >0.65с и границам предложений">
+                                <input type="checkbox" id="dubbing-sub-smart-layout" checked>
+                                <span>🧠 Умный перенос (Auto)</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Убирает точку (и 。) на конце субтитра; многоточие (...) и точки внутри фразы сохраняются">
+                                <input type="checkbox" id="dubbing-sub-strip-period" checked>
+                                <span>• Без точки в конце (...) сохр.</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Убирает висячую запятую, точку с запятой и тире на конце субтитра">
+                                <input type="checkbox" id="dubbing-sub-strip-comma" checked>
+                                <span>, Без запятой / тире в конце</span>
+                            </label>
+                            <label class="smart-sub-rule" title="LogicLike → Logic Like / LOGIC LIKE, ЛогикЛайк → Логик Лайк / ЛОГИК ЛАЙК">
+                                <input type="checkbox" id="dubbing-sub-enforce-brand" checked>
+                                <span>💎 Правило бренда (Logic Like)</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Плавно продлевает субтитры через короткие паузы до 1.2с, чтобы текст не мигал">
+                                <input type="checkbox" id="dubbing-sub-gap-fill" checked>
+                                <span>🔗 Склейка пауз (до 1.2с)</span>
+                            </label>
+                        </div>
+
+                        <div id="subtitle-preview" class="smart-sub-preview">
+                            <div class="smart-sub-preview-header">
+                                <span style="color: rgba(255,255,255,0.45);">Предпросмотр правил:</span>
+                                <div class="smart-sub-lang-pills" id="dubbing-sub-preview-langs">
+                                    <button type="button" class="smart-sub-lang-btn active" data-lang="ru">🇷🇺 RU</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="tr">🇹🇷 TR</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="fr">🇫🇷 FR</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="en">🇬🇧 EN</button>
+                                </div>
+                            </div>
+                            <div id="subtitle-preview-text"></div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -656,14 +710,14 @@
                     </div>
                 </div>
 
-                <!-- Subtitle segmentation settings -->
-                <div class="subtitle-settings" style="margin-top: 15px; padding: 14px; background: rgba(255,255,255,0.05); border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
-                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                            <span style="font-size: 18px;">📝</span>
+                <!-- Smart Subtitles settings (TTS) -->
+                <div class="subtitle-settings smart-sub-card smart-sub-tts" style="margin-top: 15px;">
+                    <div class="smart-sub-header">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <span style="font-size: 20px;">🎯</span>
                             <div>
-                                <div style="font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.95);">Динамические субтитры</div>
-                                <div style="font-size: 12px; color: rgba(255,255,255,0.5);">Разбивка SRT на короткие фразы</div>
+                                <div style="font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.96);">Умные субтитры (Smart Subtitles)</div>
+                                <div style="font-size: 12px; color: rgba(255,255,255,0.55);">Умный перенос на 10 языках, турецкая İ/I, правила точки/запятой и бренда</div>
                             </div>
                         </div>
                         <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none;">
@@ -672,23 +726,77 @@
                         </label>
                     </div>
 
-                    <div id="tts-subtitle-controls-wrapper" style="display: flex; flex-direction: column; gap: 10px;">
-                        <div style="display: flex; align-items: center; gap: 12px;">
-                            <label style="font-size: 13px; color: rgba(255,255,255,0.7); white-space: nowrap; min-width: 120px;">Слов в субтитре:</label>
-                            <input type="range" id="tts-max-words-per-sub" min="0" max="8" value="0" step="1"
-                                   style="flex: 1; accent-color: #10b981; cursor: pointer;">
-                            <span id="tts-words-per-sub-label"
-                                  style="font-size: 13px; font-weight: 600; min-width: 90px; text-align: center;
-                                         padding: 4px 10px; border-radius: 6px;
-                                         background: rgba(16,185,129,0.15); color: #10b981;">
-                                Оригинал
-                            </span>
+                    <div id="tts-subtitle-controls-wrapper" class="smart-sub-body">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <span style="font-size: 12px; color: rgba(255,255,255,0.55);">Режим разбивки:</span>
+                            <div class="smart-sub-tabs" id="tts-sub-mode-tabs">
+                                <button type="button" class="smart-sub-tab active" data-split-mode="words">📝 По словам</button>
+                                <button type="button" class="smart-sub-tab" data-split-mode="chars">🔤 По символам</button>
+                            </div>
                         </div>
 
-                        <div id="tts-subtitle-preview" style="margin-top: 10px; padding: 10px 12px; border-radius: 6px;
-                             background: rgba(0,0,0,0.3); font-family: monospace; font-size: 12px; line-height: 1.6;
-                             color: rgba(255,255,255,0.6); display: none;">
-                            <div style="color: rgba(255,255,255,0.35); margin-bottom: 4px;">Предпросмотр (пример):</div>
+                        <div id="tts-sub-words-row" class="smart-sub-slider-row">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.75); white-space: nowrap; min-width: 125px;">Слов в субтитре:</label>
+                            <input type="range" id="tts-max-words-per-sub" min="0" max="10" value="0" step="1" style="flex: 1; accent-color: #10b981; cursor: pointer;">
+                            <span id="tts-words-per-sub-label" class="smart-sub-badge">Оригинал</span>
+                        </div>
+
+                        <div id="tts-sub-chars-row" class="smart-sub-chars-row hidden">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.75); white-space: nowrap; min-width: 125px;">Макс. символов:</label>
+                            <div class="smart-sub-char-pills" id="tts-sub-char-pills">
+                                <button type="button" class="smart-sub-char-pill" data-chars="12">12</button>
+                                <button type="button" class="smart-sub-char-pill active" data-chars="18">18</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="25">25</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="35">35</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="55">55</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="75">75</button>
+                            </div>
+                            <span id="tts-chars-per-sub-label" class="smart-sub-badge">18 симв.</span>
+                        </div>
+
+                        <div class="smart-sub-case-row">
+                            <label for="tts-sub-text-case" style="font-size: 13px; color: rgba(255,255,255,0.75); min-width: 125px;">Регистр текста:</label>
+                            <select id="tts-sub-text-case" class="smart-sub-select">
+                                <option value="original">Как в тексте (Оригинал)</option>
+                                <option value="uppercase">ВСЕ ЗАГЛАВНЫЕ (ABC / турецкая İ)</option>
+                                <option value="capitalize">С Заглавной Каждое Слово (Abc)</option>
+                                <option value="lowercase">все строчные (abc / турецкая ı)</option>
+                            </select>
+                        </div>
+
+                        <div class="smart-sub-rules-grid">
+                            <label class="smart-sub-rule" title="Не оставляет предлоги и союзы в конце субтитра (10 языков), делит по паузам >0.65с и границам предложений">
+                                <input type="checkbox" id="tts-sub-smart-layout" checked>
+                                <span>🧠 Умный перенос (Auto)</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Убирает точку (и 。) на конце субтитра; многоточие (...) и точки внутри фразы сохраняются">
+                                <input type="checkbox" id="tts-sub-strip-period" checked>
+                                <span>• Без точки в конце (...) сохр.</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Убирает висячую запятую, точку с запятой и тире на конце субтитра">
+                                <input type="checkbox" id="tts-sub-strip-comma" checked>
+                                <span>, Без запятой / тире в конце</span>
+                            </label>
+                            <label class="smart-sub-rule" title="LogicLike → Logic Like / LOGIC LIKE, ЛогикЛайк → Логик Лайк / ЛОГИК ЛАЙК">
+                                <input type="checkbox" id="tts-sub-enforce-brand" checked>
+                                <span>💎 Правило бренда (Logic Like)</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Плавно продлевает субтитры через короткие паузы до 1.2с, чтобы текст не мигал">
+                                <input type="checkbox" id="tts-sub-gap-fill" checked>
+                                <span>🔗 Склейка пауз (до 1.2с)</span>
+                            </label>
+                        </div>
+
+                        <div id="tts-subtitle-preview" class="smart-sub-preview">
+                            <div class="smart-sub-preview-header">
+                                <span style="color: rgba(255,255,255,0.45);">Предпросмотр правил:</span>
+                                <div class="smart-sub-lang-pills" id="tts-sub-preview-langs">
+                                    <button type="button" class="smart-sub-lang-btn active" data-lang="ru">🇷🇺 RU</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="tr">🇹🇷 TR</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="fr">🇫🇷 FR</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="en">🇬🇧 EN</button>
+                                </div>
+                            </div>
                             <div id="tts-subtitle-preview-text"></div>
                         </div>
                     </div>
@@ -1109,14 +1217,14 @@
                     </div>
                 </div>
 
-                <!-- Subtitle segmentation settings -->
-                <div class="subtitle-settings" style="margin-top: 15px; padding: 14px; background: rgba(255,255,255,0.05); border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
-                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
-                        <div style="display: flex; align-items: center; gap: 8px;">
-                            <span style="font-size: 18px;">📝</span>
+                <!-- Smart Subtitles settings (Hybrid) -->
+                <div class="subtitle-settings smart-sub-card smart-sub-hybrid" style="margin-top: 15px;">
+                    <div class="smart-sub-header">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <span style="font-size: 20px;">🎯</span>
                             <div>
-                                <div style="font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.95);">Динамические субтитры</div>
-                                <div style="font-size: 12px; color: rgba(255,255,255,0.5);">Разбивка SRT на короткие фразы</div>
+                                <div style="font-size: 14px; font-weight: 700; color: rgba(255,255,255,0.96);">Умные субтитры (Smart Subtitles)</div>
+                                <div style="font-size: 12px; color: rgba(255,255,255,0.55);">Умный перенос на 10 языках, турецкая İ/I, правила точки/запятой и бренда</div>
                             </div>
                         </div>
                         <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none;">
@@ -1125,23 +1233,77 @@
                         </label>
                     </div>
 
-                    <div id="hybrid-subtitle-controls-wrapper" style="display: flex; flex-direction: column; gap: 10px;">
-                        <div style="display: flex; align-items: center; gap: 12px;">
-                            <label style="font-size: 13px; color: rgba(255,255,255,0.7); white-space: nowrap; min-width: 120px;">Слов в субтитре:</label>
-                            <input type="range" id="hybrid-max-words-per-sub" min="0" max="8" value="0" step="1"
-                                   style="flex: 1; accent-color: #f59e0b; cursor: pointer;">
-                            <span id="hybrid-words-per-sub-label"
-                                  style="font-size: 13px; font-weight: 600; min-width: 90px; text-align: center;
-                                         padding: 4px 10px; border-radius: 6px;
-                                         background: rgba(245,158,11,0.15); color: #f59e0b;">
-                                Оригинал
-                            </span>
+                    <div id="hybrid-subtitle-controls-wrapper" class="smart-sub-body">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <span style="font-size: 12px; color: rgba(255,255,255,0.55);">Режим разбивки:</span>
+                            <div class="smart-sub-tabs" id="hybrid-sub-mode-tabs">
+                                <button type="button" class="smart-sub-tab active" data-split-mode="words">📝 По словам</button>
+                                <button type="button" class="smart-sub-tab" data-split-mode="chars">🔤 По символам</button>
+                            </div>
                         </div>
 
-                        <div id="hybrid-subtitle-preview" style="margin-top: 10px; padding: 10px 12px; border-radius: 6px;
-                             background: rgba(0,0,0,0.3); font-family: monospace; font-size: 12px; line-height: 1.6;
-                             color: rgba(255,255,255,0.6); display: none;">
-                            <div style="color: rgba(255,255,255,0.35); margin-bottom: 4px;">Предпросмотр (пример):</div>
+                        <div id="hybrid-sub-words-row" class="smart-sub-slider-row">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.75); white-space: nowrap; min-width: 125px;">Слов в субтитре:</label>
+                            <input type="range" id="hybrid-max-words-per-sub" min="0" max="10" value="0" step="1" style="flex: 1; accent-color: #f59e0b; cursor: pointer;">
+                            <span id="hybrid-words-per-sub-label" class="smart-sub-badge">Оригинал</span>
+                        </div>
+
+                        <div id="hybrid-sub-chars-row" class="smart-sub-chars-row hidden">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.75); white-space: nowrap; min-width: 125px;">Макс. символов:</label>
+                            <div class="smart-sub-char-pills" id="hybrid-sub-char-pills">
+                                <button type="button" class="smart-sub-char-pill" data-chars="12">12</button>
+                                <button type="button" class="smart-sub-char-pill active" data-chars="18">18</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="25">25</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="35">35</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="55">55</button>
+                                <button type="button" class="smart-sub-char-pill" data-chars="75">75</button>
+                            </div>
+                            <span id="hybrid-chars-per-sub-label" class="smart-sub-badge">18 симв.</span>
+                        </div>
+
+                        <div class="smart-sub-case-row">
+                            <label for="hybrid-sub-text-case" style="font-size: 13px; color: rgba(255,255,255,0.75); min-width: 125px;">Регистр текста:</label>
+                            <select id="hybrid-sub-text-case" class="smart-sub-select">
+                                <option value="original">Как в тексте (Оригинал)</option>
+                                <option value="uppercase">ВСЕ ЗАГЛАВНЫЕ (ABC / турецкая İ)</option>
+                                <option value="capitalize">С Заглавной Каждое Слово (Abc)</option>
+                                <option value="lowercase">все строчные (abc / турецкая ı)</option>
+                            </select>
+                        </div>
+
+                        <div class="smart-sub-rules-grid">
+                            <label class="smart-sub-rule" title="Не оставляет предлоги и союзы в конце субтитра (10 языков), делит по паузам >0.65с и границам предложений">
+                                <input type="checkbox" id="hybrid-sub-smart-layout" checked>
+                                <span>🧠 Умный перенос (Auto)</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Убирает точку (и 。) на конце субтитра; многоточие (...) и точки внутри фразы сохраняются">
+                                <input type="checkbox" id="hybrid-sub-strip-period" checked>
+                                <span>• Без точки в конце (...) сохр.</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Убирает висячую запятую, точку с запятой и тире на конце субтитра">
+                                <input type="checkbox" id="hybrid-sub-strip-comma" checked>
+                                <span>, Без запятой / тире в конце</span>
+                            </label>
+                            <label class="smart-sub-rule" title="LogicLike → Logic Like / LOGIC LIKE, ЛогикЛайк → Логик Лайк / ЛОГИК ЛАЙК">
+                                <input type="checkbox" id="hybrid-sub-enforce-brand" checked>
+                                <span>💎 Правило бренда (Logic Like)</span>
+                            </label>
+                            <label class="smart-sub-rule" title="Плавно продлевает субтитры через короткие паузы до 1.2с, чтобы текст не мигал">
+                                <input type="checkbox" id="hybrid-sub-gap-fill" checked>
+                                <span>🔗 Склейка пауз (до 1.2с)</span>
+                            </label>
+                        </div>
+
+                        <div id="hybrid-subtitle-preview" class="smart-sub-preview">
+                            <div class="smart-sub-preview-header">
+                                <span style="color: rgba(255,255,255,0.45);">Предпросмотр правил:</span>
+                                <div class="smart-sub-lang-pills" id="hybrid-sub-preview-langs">
+                                    <button type="button" class="smart-sub-lang-btn active" data-lang="ru">🇷🇺 RU</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="tr">🇹🇷 TR</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="fr">🇫🇷 FR</button>
+                                    <button type="button" class="smart-sub-lang-btn" data-lang="en">🇬🇧 EN</button>
+                                </div>
+                            </div>
                             <div id="hybrid-subtitle-preview-text"></div>
                         </div>
                     </div>
