@@ -68,17 +68,7 @@ window.openOutputFolder = async function(sessionId) {
     const domTTSMaxWordsSlider = $("#tts-max-words-per-sub");
     const domHybridMaxWordsSlider = $("#hybrid-max-words-per-sub");
 
-    // ─── Init ───────────────────────────────────────────────────
-    fetchLanguages();
-    loadPromptPresets();
-    setupEventListeners();
-
-    const savedKey = localStorage.getItem("elevenlabs_api_key");
-    if (savedKey) {
-        domApiKey.value = savedKey;
-        // Автоматически проверяем сохраненный ключ
-        validateApiKey();
-    }
+    // ─── State & Init moved to end of IIFE after all const/let declarations ───
 
     function setupEventListeners() {
         // API Key
@@ -3421,6 +3411,17 @@ window.openOutputFolder = async function(sessionId) {
 
     if ($("#btn-refresh-history")) {
         $("#btn-refresh-history").addEventListener("click", fetchSessionHistory);
+    }
+
+    // ─── Init (after all state variables and handlers are initialized) ──
+    fetchLanguages();
+    loadPromptPresets();
+    setupEventListeners();
+
+    const savedKey = localStorage.getItem("elevenlabs_api_key");
+    if (savedKey) {
+        domApiKey.value = savedKey;
+        validateApiKey();
     }
 
 })();
