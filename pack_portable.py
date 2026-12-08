@@ -4,7 +4,7 @@ import zipfile
 
 base_dir = os.path.dirname(os.path.abspath(__file__))
 dist_dir = os.path.join(base_dir, "dist", "ElevenLabsDubbing")
-zip_path = os.path.join(base_dir, "dist", "ElevenLabsDubbing_Portable_v3.5_Universal.zip")
+zip_path = os.path.join(base_dir, "dist", "ElevenLabsDubbing_Portable_v4.0_Pro.zip")
 
 print(f"[*] Packaging portable distribution from {dist_dir}...")
 
@@ -28,10 +28,10 @@ if os.path.exists(start_bat_src):
 # Copy launcher bat
 bat_content = """@echo off
 chcp 65001 >nul 2>&1
-title ElevenLabs Dubbing App v3.5 Pro
+title ElevenLabs Dubbing App v4.0 Pro
 echo.
 echo  ========================================
-echo    ElevenLabs Dubbing App v3.5 Pro
+echo    ElevenLabs Dubbing App v4.0 Pro
 echo  ========================================
 echo.
 echo  [*] Starting server...

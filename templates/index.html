@@ -17,8 +17,8 @@
             <div class="logo">
                 <div class="logo-icon">🎙️</div>
                 <div>
-                    <h1>ElevenLabs Dubbing <span style="font-size: 0.6em; background: linear-gradient(135deg, #3b82f6, #8b5cf6); padding: 2px 8px; border-radius: 6px; vertical-align: middle; font-weight: 800; color: #fff;">v3.5 Pro</span></h1>
-                    <p class="subtitle">Дубляж и озвучка на 24 языка с новейшими моделями Eleven v4 & Dubbing v2</p>
+                    <h1>ElevenLabs Dubbing <span style="font-size: 0.6em; background: linear-gradient(135deg, #3b82f6, #8b5cf6); padding: 2px 8px; border-radius: 6px; vertical-align: middle; font-weight: 800; color: #fff;">v4.0 Pro</span></h1>
+                    <p class="subtitle">Дубляж и озвучка на 24 языка с Eleven v4, Scribe v2, Text-to-Dialogue и Dubbing v2</p>
                 </div>
             </div>
             <div class="mode-toggle" id="mode-toggle">
@@ -30,6 +30,9 @@
                 </button>
                 <button class="mode-btn" data-mode="hybrid" id="mode-btn-hybrid">
                     <span>🔄</span> Гибрид
+                </button>
+                <button class="mode-btn" data-mode="history" id="mode-btn-history">
+                    <span>🕒</span> История
                 </button>
             </div>
         </div>
@@ -225,6 +228,16 @@
                         <input type="checkbox" id="create-subtitles" checked style="width: 16px; height: 16px;">
                         <span>📄 Создавать субтитры (SRT)</span>
                     </label>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer;" title="Предварительно очистить голос от фоновой музыки и шума через ElevenLabs Audio Isolation API">
+                        <input type="checkbox" id="dubbing-isolate-voice" style="width: 16px; height: 16px;">
+                        <span>✨ Очистить голос от музыки и шума (Audio Isolation)</span>
+                    </label>
+                </div>
+
+                <!-- Dubbing Glossary -->
+                <div style="margin-top: 12px;">
+                    <label for="dubbing-glossary" style="font-size: 0.82rem; color: var(--text-secondary); display: block; margin-bottom: 6px;">📚 Глоссарий / бренды (через запятую, не переводить):</label>
+                    <input type="text" id="dubbing-glossary" class="glossary-input" placeholder="Например: LogicLike, Antigravity, ElevenLabs">
                 </div>
 
                 <!-- Subtitle segmentation settings -->
@@ -338,9 +351,13 @@
                     <h2>Прогресс дубляжа</h2>
                     <p class="step-desc" id="progress-subtitle">Обработка...</p>
                 </div>
-                <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(59,130,246,0.4); background: rgba(59,130,246,0.12); color: #93c5fd;" title="Открыть папку outputs в Проводнике Windows">
-                    📂 Папка outputs
-                </button>
+                <div class="batch-actions-row">
+                    <button class="btn btn-preset" id="btn-dubbing-zip" type="button" title="Скачать все готовые файлы одним ZIP">📦 Скачать ZIP</button>
+                    <button class="btn btn-preset" id="btn-dubbing-export-all" type="button" title="Экспортировать все языки в папку проекта">🚀 Экспорт всех</button>
+                    <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(59,130,246,0.4); background: rgba(59,130,246,0.12); color: #93c5fd;" title="Открыть папку outputs в Проводнике Windows">
+                        📂 Папка outputs
+                    </button>
+                </div>
             </div>
 
             <div class="step-body">
@@ -444,6 +461,9 @@
                         <select id="tts-trans-mode" style="border-color:var(--primary); background:rgba(167,139,250,0.05);">
                             <option value="simple" selected>Стандартный</option>
                             <option value="logiclike">💎 LogicLike (Креатив)</option>
+                            <option value="shorts">⚡ Shorts / Reels</option>
+                            <option value="corporate">🏢 Официальный / B2B</option>
+                            <option value="custom">✏️ Свой промпт...</option>
                         </select>
                     </div>
                     <div class="setting-row" style="flex:1;">
@@ -455,9 +475,29 @@
                         </select>
                     </div>
                 </div>
+                <div id="tts-custom-prompt-wrap" class="custom-prompt-box hidden" style="margin-bottom: 12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <label for="tts-custom-prompt" style="font-size:0.8rem; color:var(--text-secondary);">✏️ Свой системный промпт перевода:</label>
+                        <button type="button" id="btn-tts-save-preset" class="btn btn-preset" style="padding:3px 10px; font-size:0.74rem;">💾 Сохранить пресет</button>
+                    </div>
+                    <textarea id="tts-custom-prompt" class="tts-textarea" rows="3" placeholder="Опишите стиль, тон и правила перевода..."></textarea>
+                </div>
+                <div style="margin-bottom: 12px;">
+                    <label for="tts-glossary" style="font-size:0.8rem; color:var(--text-secondary); display:block; margin-bottom:4px;">📚 Глоссарий / бренды (через запятую, не переводить):</label>
+                    <input type="text" id="tts-glossary" class="glossary-input" placeholder="Например: LogicLike, Antigravity, ElevenLabs">
+                </div>
                 <textarea id="tts-text-input" class="tts-textarea"
                     placeholder="Вставьте текст на исходном языке. Поддерживаются теги спикеров, например:&#10;[Спикер 1] Привет! Как дела?&#10;[Спикер 2] Привет! Все отлично!&#10;&#10;ChatGPT переведёт текст, а ElevenLabs озвучит каждого спикера своим голосом."
                     rows="6"></textarea>
+                <div class="audio-tags-bar" id="tts-audio-tags">
+                    <span class="audio-tags-label">🎭 Audio Tags (v4/v3):</span>
+                    <button type="button" class="audio-tag-chip" data-tag="[laughs]">[laughs]</button>
+                    <button type="button" class="audio-tag-chip" data-tag="[whispers]">[whispers]</button>
+                    <button type="button" class="audio-tag-chip" data-tag="[sighs]">[sighs]</button>
+                    <button type="button" class="audio-tag-chip" data-tag="[excited]">[excited]</button>
+                    <button type="button" class="audio-tag-chip" data-tag="[curious]">[curious]</button>
+                    <button type="button" class="audio-tag-chip" data-tag="[pauses]">[pauses]</button>
+                </div>
                 <div style="display:flex;justify-content:space-between;margin-top:8px;">
                     <span id="tts-char-count" style="font-size:0.75rem;color:var(--text-muted);">0 символов</span>
                 </div>
@@ -522,6 +562,10 @@
                     <div class="speakers-list" id="tts-speakers-list">
                         <!-- Dynamic speaker rows injected via JS -->
                     </div>
+                    <label style="display:flex; align-items:center; gap:8px; margin-top:12px; font-size:0.84rem; color:rgba(255,255,255,0.85); cursor:pointer;">
+                        <input type="checkbox" id="tts-use-dialogue" style="width:16px; height:16px; accent-color:#10b981;">
+                        <span>💬 Режим живого диалога (Text-to-Dialogue API для v4/v3 — естественные реплики)</span>
+                    </label>
                 </div>
 
                 <!-- Emotional & Voice Settings -->
@@ -754,9 +798,13 @@
                     <h2>Прогресс озвучки</h2>
                     <p class="step-desc" id="tts-progress-subtitle">Обработка...</p>
                 </div>
-                <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12); color: #6ee7b7;" title="Открыть папку outputs в Проводнике Windows">
-                    📂 Папка outputs
-                </button>
+                <div class="batch-actions-row">
+                    <button class="btn btn-preset" id="btn-tts-zip" type="button" title="Скачать все готовые файлы одним ZIP">📦 Скачать ZIP</button>
+                    <button class="btn btn-preset" id="btn-tts-export-all" type="button" title="Экспортировать все языки в папку проекта">🚀 Экспорт всех</button>
+                    <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12); color: #6ee7b7;" title="Открыть папку outputs в Проводнике Windows">
+                        📂 Папка outputs
+                    </button>
+                </div>
             </div>
             <div class="step-body">
                 <div class="progress-global">
@@ -879,6 +927,9 @@
                         <select id="hybrid-trans-mode" style="border-color:#f59e0b; background:rgba(245,158,11,0.05);">
                             <option value="simple" selected>Стандартный</option>
                             <option value="logiclike">💎 LogicLike (Креатив)</option>
+                            <option value="shorts">⚡ Shorts / Reels</option>
+                            <option value="corporate">🏢 Официальный / B2B</option>
+                            <option value="custom">✏️ Свой промпт...</option>
                         </select>
                     </div>
                     <div class="setting-row" style="flex:1;">
@@ -889,6 +940,35 @@
                             <option value="gpt-4o-mini">🕰️ GPT-4o mini (Legacy до 01.2027)</option>
                         </select>
                     </div>
+                </div>
+
+                <!-- Hybrid STT, Isolation & Prompt Options -->
+                <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px;">
+                    <div class="setting-row">
+                        <label for="hybrid-stt-engine">Движок транскрибации (STT):</label>
+                        <select id="hybrid-stt-engine">
+                            <option value="scribe_v2" selected>🔥 ElevenLabs Scribe v2 (Диаризация + без лимита 25 МБ)</option>
+                            <option value="openai">🤖 OpenAI gpt-transcribe / Whisper</option>
+                        </select>
+                    </div>
+                    <div style="display:flex; flex-direction:column; justify-content:center; gap:6px; padding:8px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:8px;">
+                        <label style="display:flex; align-items:center; gap:8px; font-size:0.82rem; cursor:pointer;">
+                            <input type="checkbox" id="hybrid-diarize" checked style="width:15px; height:15px; accent-color:#f59e0b;">
+                            <span>👥 Разделение спикеров (Diarization)</span>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:8px; font-size:0.82rem; cursor:pointer;">
+                            <input type="checkbox" id="hybrid-isolate-voice" style="width:15px; height:15px; accent-color:#f59e0b;">
+                            <span>✨ Очистить голос от музыки/шума (Audio Isolation)</span>
+                        </label>
+                    </div>
+                </div>
+                <div id="hybrid-custom-prompt-wrap" class="custom-prompt-box hidden" style="margin-top: 12px;">
+                    <label for="hybrid-custom-prompt" style="font-size:0.8rem; color:var(--text-secondary); display:block; margin-bottom:6px;">✏️ Свой системный промпт перевода:</label>
+                    <textarea id="hybrid-custom-prompt" class="tts-textarea" rows="3" placeholder="Опишите стиль, тон и правила перевода..."></textarea>
+                </div>
+                <div style="margin-top: 12px;">
+                    <label for="hybrid-glossary" style="font-size:0.8rem; color:var(--text-secondary); display:block; margin-bottom:4px;">📚 Глоссарий / бренды (через запятую, не переводить):</label>
+                    <input type="text" id="hybrid-glossary" class="glossary-input" placeholder="Например: LogicLike, Antigravity, ElevenLabs">
                 </div>
 
                 <!-- Quick Translation Buttons -->
@@ -1160,9 +1240,13 @@
                     <h2>Прогресс гибридного дубляжа</h2>
                     <p class="step-desc" id="hybrid-progress-subtitle">Обработка...</p>
                 </div>
-                <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.12); color: #fcd34d;" title="Открыть папку outputs в Проводнике Windows">
-                    📂 Папка outputs
-                </button>
+                <div class="batch-actions-row">
+                    <button class="btn btn-preset" id="btn-hybrid-zip" type="button" title="Скачать все готовые файлы одним ZIP">📦 Скачать ZIP</button>
+                    <button class="btn btn-preset" id="btn-hybrid-export-all" type="button" title="Экспортировать все языки в папку проекта">🚀 Экспорт всех</button>
+                    <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.12); color: #fcd34d;" title="Открыть папку outputs в Проводнике Windows">
+                        📂 Папка outputs
+                    </button>
+                </div>
             </div>
             <div class="step-body">
                 <div class="progress-global">
@@ -1172,6 +1256,28 @@
                     <span class="progress-text" id="hybrid-progress-text">0 / 0</span>
                 </div>
                 <div class="progress-grid" id="hybrid-progress-grid"></div>
+            </div>
+        </section>
+
+        <!-- ═══════════════════════════════════════════════════════ -->
+        <!-- ─── HISTORY SECTION ──────────────────────────────────── -->
+        <!-- ═══════════════════════════════════════════════════════ -->
+        <section class="card history-section hidden" id="history-section">
+            <div class="step-header">
+                <div class="step-number" style="background:linear-gradient(135deg,#6366f1,#8b5cf6);">🕒</div>
+                <div style="flex: 1;">
+                    <h2>История сессий</h2>
+                    <p class="step-desc">Все сохранённые переводы и озвучки из папки output/</p>
+                </div>
+                <div class="batch-actions-row">
+                    <button class="btn btn-preset" id="btn-refresh-history" type="button">🔄 Обновить</button>
+                    <button class="btn btn-preset" onclick="openOutputFolder()" type="button">📂 Папка outputs</button>
+                </div>
+            </div>
+            <div class="step-body">
+                <div id="history-list" class="history-list">
+                    <!-- Сессии загружаются через JS -->
+                </div>
             </div>
         </section>
 

@@ -10,6 +10,7 @@ gemeniUltra/
 *.rar
 ffmpeg.exe
 .env
+user_presets.json
 *.log
 .DS_Store
 Thumbs.db

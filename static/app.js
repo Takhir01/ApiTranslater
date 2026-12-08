@@ -81,6 +81,7 @@ window.openOutputFolder = async function(sessionId) {
 
     // ─── Init ───────────────────────────────────────────────────
     fetchLanguages();
+    loadPromptPresets();
     setupEventListeners();
 
     const savedKey = localStorage.getItem("elevenlabs_api_key");
@@ -868,6 +869,8 @@ window.openOutputFolder = async function(sessionId) {
         formData.append("use_profanity_filter", $("#use-profanity-filter") && $("#use-profanity-filter").checked ? "true" : "false");
         formData.append("max_words_per_sub", domMaxWordsSlider ? domMaxWordsSlider.value : "0");
         formData.append("create_subtitles", $("#create-subtitles").checked ? "true" : "false");
+        formData.append("isolate_voice", $("#dubbing-isolate-voice") && $("#dubbing-isolate-voice").checked ? "true" : "false");
+        formData.append("glossary", $("#dubbing-glossary") ? $("#dubbing-glossary").value.trim() : "");
 
         try {
             const resp = await fetch("/api/start", {
@@ -965,13 +968,19 @@ window.openOutputFolder = async function(sessionId) {
                         card.classList.add("completed");
                         statusEl.textContent = "✓ Готово";
                         completed++;
-                        // Show download buttons
+                        // Show inline media player + download buttons
                         if (!actionsEl.hasChildNodes()) {
+                            const mediaUrl = `/api/download/${currentSessionId}/${lang}`;
+                            const inlineUrl = `${mediaUrl}?inline=1`;
+                            const playerHtml = (info.ext === '.mp4')
+                                ? `<video controls preload="none" class="card-video-player" src="${inlineUrl}"></video>`
+                                : `<audio controls preload="none" class="card-audio-player" src="${inlineUrl}"></audio>`;
+
                             let mediaBtn = '';
                             if (info.ext === '.mp4') {
-                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" download><span>🎥</span> Скачать MP4</a>`;
+                                mediaBtn = `<a class="btn-download btn-download-primary" href="${mediaUrl}" download><span>🎥</span> Скачать MP4</a>`;
                             } else {
-                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" download><span>🎵</span> Скачать MP3</a>`;
+                                mediaBtn = `<a class="btn-download btn-download-primary" href="${mediaUrl}" download><span>🎵</span> Скачать MP3</a>`;
                             }
                             
                             let srtBtn = '';
@@ -982,6 +991,7 @@ window.openOutputFolder = async function(sessionId) {
                             let folderBtn = `<button class="btn-download btn-folder" onclick="openOutputFolder('${currentSessionId}')" type="button" title="Открыть папку с файлами в Проводнике Windows"><span>📂</span> Папка</button>`;
                             
                             actionsEl.innerHTML = `
+                                ${playerHtml}
                                 ${mediaBtn}
                                 ${srtBtn}
                                 ${folderBtn}
@@ -1055,11 +1065,13 @@ window.openOutputFolder = async function(sessionId) {
             ];
             const ttsSections = $$(".tts-section");
             const hybridSections = $$(".hybrid-section");
+            const historySection = $("#history-section");
 
             // Hide all
             dubbingSections.forEach(s => { if(s) s.classList.add("hidden"); });
             ttsSections.forEach(s => s.classList.add("hidden"));
             hybridSections.forEach(s => s.classList.add("hidden"));
+            if (historySection) historySection.classList.add("hidden");
 
             if (mode === "dubbing") {
                 dubbingSections.forEach(s => { if(s) s.classList.remove("hidden"); });
@@ -1073,6 +1085,9 @@ window.openOutputFolder = async function(sessionId) {
                 const hybridProgress = $("#hybrid-step-progress");
                 if (hybridProgress && !hybridSessionId) hybridProgress.classList.add("hidden");
                 initHybridMode();
+            } else if (mode === "history") {
+                if (historySection) historySection.classList.remove("hidden");
+                fetchSessionHistory();
             }
         });
     });
@@ -1133,6 +1148,34 @@ window.openOutputFolder = async function(sessionId) {
         if (ttsModelSel) {
             ttsModelSel.addEventListener("change", () => updateTTSSteps());
         }
+
+        // Custom prompt toggle & save preset
+        const ttsTransMode = $("#tts-trans-mode");
+        const ttsCustomWrap = $("#tts-custom-prompt-wrap");
+        if (ttsTransMode && ttsCustomWrap) {
+            ttsTransMode.addEventListener("change", () => {
+                ttsCustomWrap.classList.toggle("hidden", ttsTransMode.value !== "custom");
+            });
+        }
+        const btnSavePreset = $("#btn-tts-save-preset");
+        if (btnSavePreset) {
+            btnSavePreset.addEventListener("click", saveCustomPromptPreset);
+        }
+
+        // Audio Tags chips insert at cursor
+        $$("#tts-audio-tags .audio-tag-chip").forEach(chip => {
+            chip.addEventListener("click", () => {
+                const ta = $("#tts-text-input");
+                if (!ta) return;
+                const tag = chip.dataset.tag + " ";
+                const start = ta.selectionStart ?? ta.value.length;
+                const end = ta.selectionEnd ?? ta.value.length;
+                ta.value = ta.value.slice(0, start) + tag + ta.value.slice(end);
+                ta.focus();
+                ta.selectionStart = ta.selectionEnd = start + tag.length;
+                ta.dispatchEvent(new Event("input"));
+            });
+        });
 
         // Speed slider
         const speedSlider = $("#tts-speed");
@@ -1503,6 +1546,8 @@ window.openOutputFolder = async function(sessionId) {
                         languages: Array.from(ttsSelectedLangs),
                         source_lang: $("#tts-source-lang").value,
                         translation_mode: $("#tts-trans-mode").value,
+                        custom_prompt: $("#tts-custom-prompt") ? $("#tts-custom-prompt").value.trim() : "",
+                        glossary: $("#tts-glossary") ? $("#tts-glossary").value.trim() : "",
                         openai_model: $("#tts-openai-model") ? $("#tts-openai-model").value : "gpt-6-luna",
                         split_by_paragraphs: $("#tts-split-paragraphs").checked,
                     }),
@@ -1528,6 +1573,8 @@ window.openOutputFolder = async function(sessionId) {
         await launchTTSFinal(null, Array.from(ttsSelectedLangs));
     }
 
+    let lastTtsPayload = null;
+
     async function launchTTSFinal(customTranslations, languagesList) {
         const btn = $("#btn-tts-launch");
         btn.disabled = true;
@@ -1540,6 +1587,8 @@ window.openOutputFolder = async function(sessionId) {
             languages: languagesList,
             source_lang: $("#tts-source-lang").value,
             translation_mode: $("#tts-trans-mode").value,
+            custom_prompt: $("#tts-custom-prompt") ? $("#tts-custom-prompt").value.trim() : "",
+            glossary: $("#tts-glossary") ? $("#tts-glossary").value.trim() : "",
             openai_model: $("#tts-openai-model") ? $("#tts-openai-model").value : "gpt-6-luna",
             voice_id: $("#tts-voice-select").value,
             model_id: $("#tts-model-select").value,
@@ -1547,6 +1596,7 @@ window.openOutputFolder = async function(sessionId) {
             similarity: parseFloat($("#tts-similarity").value) / 100,
             style: parseFloat($("#tts-style").value) / 100,
             use_boost: $("#tts-use-boost").checked,
+            use_dialogue_api: $("#tts-use-dialogue") ? $("#tts-use-dialogue").checked : false,
             speaker_voices: getSpeakerVoicesMap("tts"),
             speed: parseFloat($("#tts-speed").value) || 1.0,
             target_duration: $("#tts-target-duration").value ? parseFloat($("#tts-target-duration").value) : null,
@@ -1555,6 +1605,7 @@ window.openOutputFolder = async function(sessionId) {
             split_by_paragraphs: $("#tts-split-paragraphs").checked,
             create_subtitles: $("#tts-create-subtitles").checked
         };
+        lastTtsPayload = JSON.parse(JSON.stringify(payload));
 
         try {
             const resp = await fetch("/api/tts/start", {
@@ -1774,10 +1825,13 @@ window.openOutputFolder = async function(sessionId) {
                         statusEl.textContent = "✓ Готово";
                         completed++;
                         if (!actionsEl.hasChildNodes()) {
-                            let buttons = `<a class="btn-download btn-download-primary" href="/api/tts/download/${ttsSessionId}/${lang}" download><span>🎵</span> Скачать MP3</a>`;
+                            const mediaUrl = `/api/tts/download/${ttsSessionId}/${lang}`;
+                            let buttons = `<audio controls preload="none" class="card-audio-player" src="${mediaUrl}?inline=1"></audio>`;
+                            buttons += `<a class="btn-download btn-download-primary" href="${mediaUrl}" download><span>🎵</span> Скачать MP3</a>`;
                             if (info.has_srt) {
                                 buttons += ` <a class="btn-download" href="/api/tts/transcript/${ttsSessionId}/${lang}" download><span>📝</span> SRT</a>`;
                             }
+                            buttons += ` <button class="btn-download btn-regenerate" onclick="window.regenerateTTSLang('${lang}')" type="button" title="Перегенерировать только этот язык"><span>🔄</span></button>`;
                             buttons += ` <button class="btn-download btn-folder" onclick="openOutputFolder('${ttsSessionId}')" type="button" title="Открыть папку в Проводнике Windows"><span>📂</span> Папка</button>`;
                             actionsEl.innerHTML = buttons;
                         }
@@ -1786,6 +1840,9 @@ window.openOutputFolder = async function(sessionId) {
                         card.classList.add("failed");
                         statusEl.textContent = "✕ " + (info.error || "Ошибка");
                         failed++;
+                        if (!actionsEl.querySelector(".btn-regenerate")) {
+                            actionsEl.innerHTML = `<button class="btn-download btn-regenerate" onclick="window.regenerateTTSLang('${lang}')" type="button"><span>🔄</span> Повторить</button>`;
+                        }
                         break;
                 }
             }
@@ -1909,6 +1966,13 @@ window.openOutputFolder = async function(sessionId) {
         const hyModelSel = $("#hybrid-model-select");
         if (hyModelSel) {
             hyModelSel.addEventListener("change", () => updateHybridSteps());
+        }
+        const hyTransMode = $("#hybrid-trans-mode");
+        const hyCustomWrap = $("#hybrid-custom-prompt-wrap");
+        if (hyTransMode && hyCustomWrap) {
+            hyTransMode.addEventListener("change", () => {
+                hyCustomWrap.classList.toggle("hidden", hyTransMode.value !== "custom");
+            });
         }
 
         // Launch
@@ -2172,10 +2236,16 @@ window.openOutputFolder = async function(sessionId) {
             const fd = new FormData();
             fd.append("file", hybridFile);
             fd.append("openai_key", $("#hybrid-openai-key").value.trim());
+            fd.append("elevenlabs_key", $("#hybrid-elevenlabs-key").value.trim());
             fd.append("languages", Array.from(hybridSelectedLangs).join(","));
             fd.append("source_lang", $("#hybrid-source-lang").value);
             fd.append("translation_mode", $("#hybrid-trans-mode").value);
+            fd.append("custom_prompt", $("#hybrid-custom-prompt") ? $("#hybrid-custom-prompt").value.trim() : "");
+            fd.append("glossary", $("#hybrid-glossary") ? $("#hybrid-glossary").value.trim() : "");
             fd.append("openai_model", $("#hybrid-openai-model") ? $("#hybrid-openai-model").value : "gpt-6-luna");
+            fd.append("stt_engine", $("#hybrid-stt-engine") ? $("#hybrid-stt-engine").value : "scribe_v2");
+            fd.append("diarize", $("#hybrid-diarize") && $("#hybrid-diarize").checked ? "true" : "false");
+            fd.append("isolate_voice", $("#hybrid-isolate-voice") && $("#hybrid-isolate-voice").checked ? "true" : "false");
 
             try {
                 const resp = await fetch("/api/hybrid/translate", { method: "POST", body: fd });
@@ -2200,6 +2270,8 @@ window.openOutputFolder = async function(sessionId) {
         await launchHybridFinal(null, Array.from(hybridSelectedLangs));
     }
 
+    let lastHybridConfig = null;
+
     async function launchHybridFinal(customTranslations, languagesList) {
         const btn = $("#btn-hybrid-launch");
         btn.disabled = true;
@@ -2216,7 +2288,12 @@ window.openOutputFolder = async function(sessionId) {
         fd.append("languages", languagesList.join(","));
         fd.append("source_lang", $("#hybrid-source-lang").value);
         fd.append("translation_mode", $("#hybrid-trans-mode").value);
+        fd.append("custom_prompt", $("#hybrid-custom-prompt") ? $("#hybrid-custom-prompt").value.trim() : "");
+        fd.append("glossary", $("#hybrid-glossary") ? $("#hybrid-glossary").value.trim() : "");
         fd.append("openai_model", $("#hybrid-openai-model") ? $("#hybrid-openai-model").value : "gpt-6-luna");
+        fd.append("stt_engine", $("#hybrid-stt-engine") ? $("#hybrid-stt-engine").value : "scribe_v2");
+        fd.append("diarize", $("#hybrid-diarize") && $("#hybrid-diarize").checked ? "true" : "false");
+        fd.append("isolate_voice", $("#hybrid-isolate-voice") && $("#hybrid-isolate-voice").checked ? "true" : "false");
         fd.append("speaker_voices", JSON.stringify(getSpeakerVoicesMap("hybrid")));
         fd.append("voice_id", $("#hybrid-voice-select").value);
         fd.append("model_id", $("#hybrid-model-select").value);
@@ -2234,6 +2311,32 @@ window.openOutputFolder = async function(sessionId) {
             fd.append("translations", JSON.stringify(customTranslations));
         }
 
+        lastHybridConfig = {
+            elevenlabs_key: $("#hybrid-elevenlabs-key").value.trim(),
+            openai_key: $("#hybrid-openai-key").value.trim(),
+            file_path: (hybridPreviewData && hybridPreviewData.file_path) ? hybridPreviewData.file_path : "",
+            source_lang: $("#hybrid-source-lang").value,
+            translation_mode: $("#hybrid-trans-mode").value,
+            custom_prompt: $("#hybrid-custom-prompt") ? $("#hybrid-custom-prompt").value.trim() : "",
+            glossary: $("#hybrid-glossary") ? $("#hybrid-glossary").value.trim() : "",
+            openai_model: $("#hybrid-openai-model") ? $("#hybrid-openai-model").value : "gpt-6-luna",
+            stt_engine: $("#hybrid-stt-engine") ? $("#hybrid-stt-engine").value : "scribe_v2",
+            diarize: $("#hybrid-diarize") ? $("#hybrid-diarize").checked : true,
+            isolate_voice: $("#hybrid-isolate-voice") ? $("#hybrid-isolate-voice").checked : false,
+            speaker_voices: getSpeakerVoicesMap("hybrid"),
+            voice_id: $("#hybrid-voice-select").value,
+            model_id: $("#hybrid-model-select").value,
+            stability: parseFloat($("#hybrid-stability").value) / 100,
+            similarity: parseFloat($("#hybrid-similarity").value) / 100,
+            style: parseFloat($("#hybrid-style").value) / 100,
+            use_boost: $("#hybrid-use-boost").checked,
+            speed: parseFloat($("#hybrid-speed").value) || 1.0,
+            target_duration: dur ? parseFloat(dur) : null,
+            max_words_per_sub: domHybridMaxWordsSlider ? parseInt(domHybridMaxWordsSlider.value) : 0,
+            create_subtitles: $("#hybrid-create-subtitles").checked,
+            translations: customTranslations || null,
+        };
+
         try {
             const resp = await fetch("/api/hybrid/start", { method: "POST", body: fd });
             const data = await resp.json();
@@ -2245,6 +2348,9 @@ window.openOutputFolder = async function(sessionId) {
             }
             $("#hybrid-step-translation-preview").classList.add("hidden");
             hybridSessionId = data.session_id;
+            if (data.file_path && lastHybridConfig) {
+                lastHybridConfig.file_path = data.file_path;
+            }
             showHybridProgress(data.languages);
             startHybridPolling();
         } catch (err) {
@@ -2259,6 +2365,18 @@ window.openOutputFolder = async function(sessionId) {
         list.innerHTML = "";
         hybridPreviewData = data;
 
+        // Автоматически создаём строки спикеров, если Scribe v2 нашёл > 1 speaker_id
+        const detectedSpeakers = [];
+        const srcSegs = data.segments || [];
+        srcSegs.forEach(s => {
+            if (s.speaker_id && !detectedSpeakers.includes(s.speaker_id)) {
+                detectedSpeakers.push(s.speaker_id);
+            }
+        });
+        while (hybridSpeakers.length < detectedSpeakers.length) {
+            renderSpeakerRow("hybrid", hybridNextSpeakerId++);
+        }
+
         for (const [lang, segments] of Object.entries(data.translations)) {
             const info = languages[lang] || {flag: "🌐", name: lang};
             const card = document.createElement("div");
@@ -2269,10 +2387,15 @@ window.openOutputFolder = async function(sessionId) {
             segments.forEach((seg, idx) => {
                 const startStr = formatTime(seg.start);
                 const endStr = formatTime(seg.end);
+                const detectedIdx = seg.speaker_id ? detectedSpeakers.indexOf(seg.speaker_id) : -1;
+                const mappedSpeaker = (detectedIdx >= 0 && hybridSpeakers[detectedIdx]) ? hybridSpeakers[detectedIdx] : null;
                 
                 let speakerOptions = "";
                 hybridSpeakers.forEach(sp => {
-                    const selected = (seg.voice_id === sp.voiceId || (!seg.voice_id && sp.id === 1)) ? "selected" : "";
+                    const isSelected = seg.voice_id
+                        ? seg.voice_id === sp.voiceId
+                        : (mappedSpeaker ? mappedSpeaker.id === sp.id : sp.id === 1);
+                    const selected = isSelected ? "selected" : "";
                     speakerOptions += `<option value="${sp.id}" ${selected}>${escapeHtml(sp.name)}</option>`;
                 });
 
@@ -2442,10 +2565,13 @@ window.openOutputFolder = async function(sessionId) {
                         st.textContent = "✓ Готово";
                         completed++;
                         if (!acts.hasChildNodes()) {
-                            let buttons = `<a class="btn-download btn-download-primary" href="/api/hybrid/download/${hybridSessionId}/${key}" download><span>🎵</span> Скачать MP3</a>`;
+                            const mediaUrl = `/api/hybrid/download/${hybridSessionId}/${key}`;
+                            let buttons = `<audio controls preload="none" class="card-audio-player" src="${mediaUrl}?inline=1"></audio>`;
+                            buttons += `<a class="btn-download btn-download-primary" href="${mediaUrl}" download><span>🎵</span> Скачать MP3</a>`;
                             if (info.has_srt) {
                                 buttons += ` <a class="btn-download" href="/api/hybrid/transcript/${hybridSessionId}/${key}" download><span>📝</span> SRT</a>`;
                             }
+                            buttons += ` <button class="btn-download btn-regenerate" onclick="window.regenerateHybridLang('${key}')" type="button" title="Перегенерировать только этот язык"><span>🔄</span></button>`;
                             buttons += ` <button class="btn-download btn-folder" onclick="openOutputFolder('${hybridSessionId}')" type="button" title="Открыть папку в Проводнике Windows"><span>📂</span> Папка</button>`;
                             acts.innerHTML = buttons;
                         }
@@ -2454,6 +2580,9 @@ window.openOutputFolder = async function(sessionId) {
                         card.classList.add("failed");
                         st.textContent = "✕ " + (info.error || "Ошибка");
                         failed++;
+                        if (!acts.querySelector(".btn-regenerate")) {
+                            acts.innerHTML = `<button class="btn-download btn-regenerate" onclick="window.regenerateHybridLang('${key}')" type="button"><span>🔄</span> Повторить</button>`;
+                        }
                         break;
                 }
             }
@@ -2827,6 +2956,269 @@ window.openOutputFolder = async function(sessionId) {
             activePreviewButton.classList.remove("pulse");
             activePreviewButton = null;
         }
+    }
+
+    // ─── v4.0 Pro: Prompt Presets, Batch ZIP/Export, Regenerate & History ───
+    async function loadPromptPresets() {
+        try {
+            const resp = await fetch("/api/prompts");
+            const data = await resp.json();
+            const custom = data.custom || [];
+            ["#tts-trans-mode", "#hybrid-trans-mode"].forEach(selId => {
+                const sel = $(selId);
+                if (!sel) return;
+                sel.querySelectorAll("option[data-custom-preset='1']").forEach(o => o.remove());
+                const customOpt = sel.querySelector("option[value='custom']");
+                custom.forEach(p => {
+                    const opt = document.createElement("option");
+                    opt.value = p.id;
+                    opt.textContent = "⭐ " + p.name;
+                    opt.dataset.customPreset = "1";
+                    if (customOpt) sel.insertBefore(opt, customOpt);
+                    else sel.appendChild(opt);
+                });
+            });
+        } catch (err) {
+            console.warn("Failed to load prompt presets:", err);
+        }
+    }
+
+    async function saveCustomPromptPreset() {
+        const promptText = $("#tts-custom-prompt") ? $("#tts-custom-prompt").value.trim() : "";
+        if (!promptText) {
+            alert("Введите текст промпта для сохранения!");
+            return;
+        }
+        const name = prompt("Название пресета промпта:", "Мой пресет");
+        if (!name || !name.trim()) return;
+        try {
+            const resp = await fetch("/api/prompts", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: name.trim(), prompt: promptText }),
+            });
+            const data = await resp.json();
+            if (data.error) {
+                alert("Ошибка: " + data.error);
+                return;
+            }
+            await loadPromptPresets();
+            if (data.preset && $("#tts-trans-mode")) {
+                $("#tts-trans-mode").value = data.preset.id;
+                $("#tts-custom-prompt-wrap")?.classList.add("hidden");
+            }
+            showExportToast("Пресет сохранён: " + name.trim());
+        } catch (err) {
+            alert("Ошибка сохранения пресета: " + err.message);
+        }
+    }
+
+    function triggerBatchZip(sessionType, sessionId) {
+        if (!sessionId) {
+            alert("Сначала дождитесь создания сессии.");
+            return;
+        }
+        window.location.href = `/api/download-zip/${encodeURIComponent(sessionType)}/${encodeURIComponent(sessionId)}`;
+    }
+
+    async function triggerBatchExportAll(sessionType, sessionId) {
+        if (!sessionId) {
+            alert("Сессия не найдена.");
+            return;
+        }
+        const exportInput = $("#export-folder-input");
+        const exportDir = exportInput ? exportInput.value.trim() : "";
+        if (!exportDir) {
+            alert("Укажите «Папку экспорта перевода» в самом верху страницы!");
+            exportInput?.focus();
+            return;
+        }
+        try {
+            const resp = await fetch("/api/export-all", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    session_type: sessionType,
+                    session_id: sessionId,
+                    export_dir: exportDir,
+                }),
+            });
+            const data = await resp.json();
+            if (data.error) {
+                alert("Ошибка массового экспорта: " + data.error);
+                return;
+            }
+            showExportToast(data.message);
+        } catch (err) {
+            alert("Ошибка соединения: " + err.message);
+        }
+    }
+
+    if ($("#btn-dubbing-zip")) $("#btn-dubbing-zip").addEventListener("click", () => triggerBatchZip("dubbing", currentSessionId));
+    if ($("#btn-tts-zip")) $("#btn-tts-zip").addEventListener("click", () => triggerBatchZip("tts", ttsSessionId));
+    if ($("#btn-hybrid-zip")) $("#btn-hybrid-zip").addEventListener("click", () => triggerBatchZip("hybrid", hybridSessionId));
+
+    if ($("#btn-dubbing-export-all")) $("#btn-dubbing-export-all").addEventListener("click", () => triggerBatchExportAll("dubbing", currentSessionId));
+    if ($("#btn-tts-export-all")) $("#btn-tts-export-all").addEventListener("click", () => triggerBatchExportAll("tts", ttsSessionId));
+    if ($("#btn-hybrid-export-all")) $("#btn-hybrid-export-all").addEventListener("click", () => triggerBatchExportAll("hybrid", hybridSessionId));
+
+    window.regenerateTTSLang = async function(lang) {
+        if (!ttsSessionId || !lastTtsPayload) return;
+        const card = $(`#tts-progress-${lang}`);
+        const statusEl = $(`#tts-status-text-${lang}`);
+        const actionsEl = $(`#tts-actions-${lang}`);
+        if (card) card.classList.remove("completed", "failed");
+        if (statusEl) statusEl.textContent = "🔄 Перегенерация...";
+        if (actionsEl) actionsEl.innerHTML = "";
+
+        const body = Object.assign({}, lastTtsPayload, {
+            session_id: ttsSessionId,
+            lang: lang,
+            languages: [lang],
+        });
+        try {
+            const resp = await fetch("/api/tts/regenerate", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            });
+            const data = await resp.json();
+            if (data.error) {
+                alert("Ошибка перегенерации: " + data.error);
+                return;
+            }
+            startTTSPolling();
+        } catch (err) {
+            alert("Ошибка соединения: " + err.message);
+        }
+    };
+
+    window.regenerateHybridLang = async function(lang) {
+        if (!hybridSessionId || !lastHybridConfig) return;
+        if (!lastHybridConfig.file_path && !lastHybridConfig.translations) {
+            alert("Для перегенерации гибрида используйте предпросмотр перевода или перезапустите сессию.");
+            return;
+        }
+        const card = $(`#hybrid-progress-${lang}`);
+        const statusEl = $(`#hybrid-status-${lang}`);
+        const actionsEl = $(`#hybrid-actions-${lang}`);
+        if (card) card.classList.remove("completed", "failed");
+        if (statusEl) statusEl.textContent = "🔄 Перегенерация...";
+        if (actionsEl) actionsEl.innerHTML = "";
+
+        const body = Object.assign({}, lastHybridConfig, {
+            session_id: hybridSessionId,
+            lang: lang,
+        });
+        try {
+            const resp = await fetch("/api/hybrid/regenerate", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+            });
+            const data = await resp.json();
+            if (data.error) {
+                alert("Ошибка перегенерации: " + data.error);
+                return;
+            }
+            startHybridPolling();
+        } catch (err) {
+            alert("Ошибка соединения: " + err.message);
+        }
+    };
+
+    async function fetchSessionHistory() {
+        const container = $("#history-list");
+        if (!container) return;
+        container.innerHTML = '<div style="color:var(--text-secondary);font-size:0.88rem;">Загрузка истории...</div>';
+        try {
+            const resp = await fetch("/api/sessions");
+            const data = await resp.json();
+            renderSessionHistory(data.sessions || []);
+        } catch (err) {
+            container.innerHTML = `<div style="color:var(--error);">Ошибка загрузки истории: ${escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    function renderSessionHistory(sessions) {
+        const container = $("#history-list");
+        if (!container) return;
+        if (!sessions.length) {
+            container.innerHTML = '<div style="color:var(--text-muted);font-size:0.88rem;padding:12px;">Сохранённых сессий пока нет.</div>';
+            return;
+        }
+
+        container.innerHTML = "";
+        sessions.forEach(sess => {
+            const card = document.createElement("div");
+            card.className = "history-card";
+            const dtStr = sess.created_at ? new Date(sess.created_at).toLocaleString("ru-RU") : "";
+            const typeClass = `type-${sess.type}`;
+
+            let filesHtml = "";
+            (sess.items || []).forEach(item => {
+                const lInfo = languages[item.lang] || { flag: "🌐", name: item.lang.toUpperCase() };
+                const playerHtml = item.ext === ".mp4"
+                    ? `<video controls preload="none" class="card-video-player" src="${item.preview_url}"></video>`
+                    : `<audio controls preload="none" class="card-audio-player" src="${item.preview_url}"></audio>`;
+                const srtLink = item.srt_url
+                    ? `<a class="btn-download" href="${item.srt_url}" download>📝 SRT</a>`
+                    : "";
+                filesHtml += `
+                    <div class="history-file-item">
+                        <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;font-weight:600;">
+                            <span>${lInfo.flag} ${escapeHtml(lInfo.name)} (${item.lang})</span>
+                            <span style="font-size:0.72rem;color:var(--text-muted);">${item.ext}</span>
+                        </div>
+                        ${playerHtml}
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <a class="btn-download btn-download-primary" href="${item.download_url}" download>⬇ Скачать</a>
+                            ${srtLink}
+                        </div>
+                    </div>
+                `;
+            });
+
+            card.innerHTML = `
+                <div class="history-card-header">
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span class="history-badge ${typeClass}">${escapeHtml(sess.type)}</span>
+                        <strong style="font-size:0.9rem;">${escapeHtml(sess.source_name || sess.session_id)}</strong>
+                        <span style="font-size:0.76rem;color:var(--text-muted);">${escapeHtml(dtStr)}</span>
+                    </div>
+                    <div class="batch-actions-row">
+                        <a class="btn btn-preset" style="padding:4px 10px;font-size:0.76rem;" href="${sess.zip_url}">📦 ZIP</a>
+                        <button class="btn btn-preset btn-history-export" style="padding:4px 10px;font-size:0.76rem;" type="button">🚀 Экспорт всех</button>
+                        <button class="btn btn-preset" style="padding:4px 10px;font-size:0.76rem;" onclick="openOutputFolder('${sess.session_id}')" type="button">📂 Папка</button>
+                        <button class="btn btn-preset btn-history-delete" style="padding:4px 10px;font-size:0.76rem;color:#f87171;" type="button">🗑️</button>
+                    </div>
+                </div>
+                <div class="history-files-grid">${filesHtml}</div>
+            `;
+
+            card.querySelector(".btn-history-export")?.addEventListener("click", () => triggerBatchExportAll(sess.type, sess.session_id));
+            card.querySelector(".btn-history-delete")?.addEventListener("click", () => deleteSession(sess.session_id));
+            container.appendChild(card);
+        });
+    }
+
+    async function deleteSession(sessionId) {
+        if (!confirm(`Удалить сессию ${sessionId} с диска?`)) return;
+        try {
+            const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+            const data = await resp.json();
+            if (data.error) {
+                alert("Ошибка удаления: " + data.error);
+                return;
+            }
+            fetchSessionHistory();
+        } catch (err) {
+            alert("Ошибка соединения: " + err.message);
+        }
+    }
+
+    if ($("#btn-refresh-history")) {
+        $("#btn-refresh-history").addEventListener("click", fetchSessionHistory);
     }
 
 })();
