@@ -272,10 +272,10 @@
 
             <div class="step-body">
                 <div class="presets-row">
-                    <button class="btn btn-preset" data-count="all">Все (<span id="total-langs-count">24</span>)</button>
-                    <button class="btn btn-preset" data-count="10">Топ-10</button>
-                    <button class="btn btn-preset" data-count="5">Топ-5</button>
-                    <button class="btn btn-preset" data-count="0">Снять все</button>
+                    <button class="btn btn-preset dubbing-preset" data-count="all">Все (<span id="total-langs-count">24</span>)</button>
+                    <button class="btn btn-preset dubbing-preset" data-count="10">Топ-10</button>
+                    <button class="btn btn-preset dubbing-preset" data-count="5">Топ-5</button>
+                    <button class="btn btn-preset dubbing-preset" data-count="0">Снять все</button>
                     <span class="lang-counter"><span id="selected-count">0</span> / <span id="total-langs-display">24</span></span>
                 </div>
 
@@ -444,6 +444,14 @@
                         <select id="tts-trans-mode" style="border-color:var(--primary); background:rgba(167,139,250,0.05);">
                             <option value="simple" selected>Стандартный</option>
                             <option value="logiclike">💎 LogicLike (Креатив)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row" style="flex:1;">
+                        <label for="tts-openai-model">ИИ перевода:</label>
+                        <select id="tts-openai-model">
+                            <option value="gpt-6-luna" selected>⚡ GPT-6 Luna (Рекомендуется)</option>
+                            <option value="gpt-6.1-terra">🧠 GPT-6.1 Terra (Макс. качество)</option>
+                            <option value="gpt-4o-mini">🕰️ GPT-4o mini (Legacy до 01.2027)</option>
                         </select>
                     </div>
                 </div>
@@ -656,10 +664,11 @@
             </div>
             <div class="step-body">
                 <div class="presets-row">
-                    <button class="btn btn-preset tts-preset" data-count="11">Все (11)</button>
+                    <button class="btn btn-preset tts-preset" data-count="all">Все (<span id="tts-total-langs-count">24</span>)</button>
+                    <button class="btn btn-preset tts-preset" data-count="10">Топ-10</button>
                     <button class="btn btn-preset tts-preset" data-count="5">Топ-5</button>
                     <button class="btn btn-preset tts-preset" data-count="0">Снять все</button>
-                    <span class="lang-counter"><span id="tts-selected-count">0</span> / 11</span>
+                    <span class="lang-counter"><span id="tts-selected-count">0</span> / <span id="tts-total-langs-display">24</span></span>
                 </div>
                 <div class="langs-grid" id="tts-langs-grid">
                     <!-- Языки генерируются через JS -->
@@ -872,6 +881,14 @@
                             <option value="logiclike">💎 LogicLike (Креатив)</option>
                         </select>
                     </div>
+                    <div class="setting-row" style="flex:1;">
+                        <label for="hybrid-openai-model">ИИ перевода:</label>
+                        <select id="hybrid-openai-model">
+                            <option value="gpt-6-luna" selected>⚡ GPT-6 Luna (Рекомендуется)</option>
+                            <option value="gpt-6.1-terra">🧠 GPT-6.1 Terra (Макс. качество)</option>
+                            <option value="gpt-4o-mini">🕰️ GPT-4o mini (Legacy до 01.2027)</option>
+                        </select>
+                    </div>
                 </div>
 
                 <!-- Quick Translation Buttons -->
@@ -1064,10 +1081,11 @@
             </div>
             <div class="step-body">
                 <div class="presets-row">
-                    <button class="btn btn-preset hybrid-preset" data-count="11">Все (11)</button>
+                    <button class="btn btn-preset hybrid-preset" data-count="all">Все (<span id="hybrid-total-langs-count">24</span>)</button>
+                    <button class="btn btn-preset hybrid-preset" data-count="10">Топ-10</button>
                     <button class="btn btn-preset hybrid-preset" data-count="5">Топ-5</button>
                     <button class="btn btn-preset hybrid-preset" data-count="0">Снять все</button>
-                    <span class="lang-counter"><span id="hybrid-selected-count">0</span> / 11</span>
+                    <span class="lang-counter"><span id="hybrid-selected-count">0</span> / <span id="hybrid-total-langs-display">24</span></span>
                 </div>
                 <div class="langs-grid" id="hybrid-langs-grid"></div>
             </div>

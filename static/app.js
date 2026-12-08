@@ -121,8 +121,8 @@ window.openOutputFolder = async function(sessionId) {
         });
         domBtnRemoveFile.addEventListener("click", removeFile);
 
-        // Presets
-        $$(".btn-preset").forEach((btn) => {
+        // Dubbing Presets
+        $$(".dubbing-preset").forEach((btn) => {
             btn.addEventListener("click", () => {
                 const countAttr = btn.dataset.count;
                 applyPreset(countAttr === "all" ? 999 : parseInt(countAttr));
@@ -462,6 +462,10 @@ window.openOutputFolder = async function(sessionId) {
             const totalCount = Object.keys(languages).length;
             if ($("#total-langs-count")) $("#total-langs-count").textContent = totalCount;
             if ($("#total-langs-display")) $("#total-langs-display").textContent = totalCount;
+            if ($("#tts-total-langs-count")) $("#tts-total-langs-count").textContent = totalCount;
+            if ($("#tts-total-langs-display")) $("#tts-total-langs-display").textContent = totalCount;
+            if ($("#hybrid-total-langs-count")) $("#hybrid-total-langs-count").textContent = totalCount;
+            if ($("#hybrid-total-langs-display")) $("#hybrid-total-langs-display").textContent = totalCount;
             renderLangsGrid();
             renderQuickBars(); // Add this
         } catch (err) {
@@ -592,7 +596,7 @@ window.openOutputFolder = async function(sessionId) {
         domSelectedCount.textContent = selectedLangs.size;
 
         // Update preset button highlights
-        $$(".btn-preset").forEach((btn) => {
+        $$(".dubbing-preset").forEach((btn) => {
             const countAttr = btn.dataset.count;
             const isAll = countAttr === "all" && selectedLangs.size === Object.keys(languages).length;
             const isExact = parseInt(countAttr) === selectedLangs.size;
@@ -965,9 +969,9 @@ window.openOutputFolder = async function(sessionId) {
                         if (!actionsEl.hasChildNodes()) {
                             let mediaBtn = '';
                             if (info.ext === '.mp4') {
-                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" onclick="openOutputFolder('${currentSessionId}')" download><span>🎥</span> Скачать MP4</a>`;
+                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" download><span>🎥</span> Скачать MP4</a>`;
                             } else {
-                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" onclick="openOutputFolder('${currentSessionId}')" download><span>🎵</span> Скачать MP3</a>`;
+                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" download><span>🎵</span> Скачать MP3</a>`;
                             }
                             
                             let srtBtn = '';
@@ -1111,8 +1115,24 @@ window.openOutputFolder = async function(sessionId) {
 
         // TTS Presets
         $$(".tts-preset").forEach(btn => {
-            btn.addEventListener("click", () => applyTTSPreset(parseInt(btn.dataset.count)));
+            btn.addEventListener("click", () => {
+                const countAttr = btn.dataset.count;
+                applyTTSPreset(countAttr === "all" ? 999 : parseInt(countAttr));
+            });
         });
+
+        const ttsVoiceSel = $("#tts-voice-select");
+        if (ttsVoiceSel) {
+            ttsVoiceSel.addEventListener("change", () => {
+                stopActivePreview();
+                updateTTSSteps();
+                updateSpeakersState("tts");
+            });
+        }
+        const ttsModelSel = $("#tts-model-select");
+        if (ttsModelSel) {
+            ttsModelSel.addEventListener("change", () => updateTTSSteps());
+        }
 
         // Speed slider
         const speedSlider = $("#tts-speed");
@@ -1234,6 +1254,9 @@ window.openOutputFolder = async function(sessionId) {
             ttsElKeyValid = !!data.valid;
             if (ttsElKeyValid) {
                 localStorage.setItem("elevenlabs_api_key", key);
+                if (data.models && Array.isArray(data.models)) {
+                    updateModelsUI(data.models);
+                }
                 loadVoices(key);
             }
         } catch { ttsElKeyValid = false; }
@@ -1391,6 +1414,13 @@ window.openOutputFolder = async function(sessionId) {
         });
         $("#tts-selected-count").textContent = ttsSelectedLangs.size;
 
+        $$(".tts-preset").forEach(btn => {
+            const countAttr = btn.dataset.count;
+            const isAll = countAttr === "all" && ttsSelectedLangs.size === Object.keys(languages).length;
+            const isExact = parseInt(countAttr) === ttsSelectedLangs.size;
+            btn.classList.toggle("active", isAll || isExact);
+        });
+
         const langsStatus = $("#tts-langs-status");
         if (ttsSelectedLangs.size > 0) {
             langsStatus.textContent = `✓ ${ttsSelectedLangs.size} языков`;
@@ -1473,6 +1503,7 @@ window.openOutputFolder = async function(sessionId) {
                         languages: Array.from(ttsSelectedLangs),
                         source_lang: $("#tts-source-lang").value,
                         translation_mode: $("#tts-trans-mode").value,
+                        openai_model: $("#tts-openai-model") ? $("#tts-openai-model").value : "gpt-6-luna",
                         split_by_paragraphs: $("#tts-split-paragraphs").checked,
                     }),
                 });
@@ -1509,6 +1540,7 @@ window.openOutputFolder = async function(sessionId) {
             languages: languagesList,
             source_lang: $("#tts-source-lang").value,
             translation_mode: $("#tts-trans-mode").value,
+            openai_model: $("#tts-openai-model") ? $("#tts-openai-model").value : "gpt-6-luna",
             voice_id: $("#tts-voice-select").value,
             model_id: $("#tts-model-select").value,
             stability: parseFloat($("#tts-stability").value) / 100,
@@ -1742,7 +1774,7 @@ window.openOutputFolder = async function(sessionId) {
                         statusEl.textContent = "✓ Готово";
                         completed++;
                         if (!actionsEl.hasChildNodes()) {
-                            let buttons = `<a class="btn-download btn-download-primary" href="/api/tts/download/${ttsSessionId}/${lang}" onclick="openOutputFolder('${ttsSessionId}')" download><span>🎵</span> Скачать MP3</a>`;
+                            let buttons = `<a class="btn-download btn-download-primary" href="/api/tts/download/${ttsSessionId}/${lang}" download><span>🎵</span> Скачать MP3</a>`;
                             if (info.has_srt) {
                                 buttons += ` <a class="btn-download" href="/api/tts/transcript/${ttsSessionId}/${lang}" download><span>📝</span> SRT</a>`;
                             }
@@ -1868,8 +1900,16 @@ window.openOutputFolder = async function(sessionId) {
 
         // Presets
         $$(".hybrid-preset").forEach(btn => {
-            btn.addEventListener("click", () => applyHybridPreset(parseInt(btn.dataset.count)));
+            btn.addEventListener("click", () => {
+                const countAttr = btn.dataset.count;
+                applyHybridPreset(countAttr === "all" ? 999 : parseInt(countAttr));
+            });
         });
+
+        const hyModelSel = $("#hybrid-model-select");
+        if (hyModelSel) {
+            hyModelSel.addEventListener("change", () => updateHybridSteps());
+        }
 
         // Launch
         $("#btn-hybrid-launch").addEventListener("click", launchHybrid);
@@ -1958,7 +1998,13 @@ window.openOutputFolder = async function(sessionId) {
                 headers: {"Content-Type": "application/json"}, body: JSON.stringify({api_key: key}) });
             const data = await resp.json();
             hybridElKeyValid = !!data.valid;
-            if (hybridElKeyValid) { localStorage.setItem("elevenlabs_api_key", key); loadHybridVoices(key); }
+            if (hybridElKeyValid) {
+                localStorage.setItem("elevenlabs_api_key", key);
+                if (data.models && Array.isArray(data.models)) {
+                    updateModelsUI(data.models);
+                }
+                loadHybridVoices(key);
+            }
         } catch { hybridElKeyValid = false; }
         btn.disabled = false; btn.textContent = "Проверить";
         updateHybridKeysStatus(); updateHybridSteps();
@@ -2069,6 +2115,12 @@ window.openOutputFolder = async function(sessionId) {
             item.querySelector(".lang-checkbox").textContent = sel ? "✓" : "";
         });
         $("#hybrid-selected-count").textContent = hybridSelectedLangs.size;
+        $$(".hybrid-preset").forEach(btn => {
+            const countAttr = btn.dataset.count;
+            const isAll = countAttr === "all" && hybridSelectedLangs.size === Object.keys(languages).length;
+            const isExact = parseInt(countAttr) === hybridSelectedLangs.size;
+            btn.classList.toggle("active", isAll || isExact);
+        });
         const st = $("#hybrid-langs-status");
         if (hybridSelectedLangs.size > 0) { st.textContent = `✓ ${hybridSelectedLangs.size} языков`; st.className = "step-status valid"; }
         else { st.textContent = ""; st.className = "step-status"; }
@@ -2123,6 +2175,7 @@ window.openOutputFolder = async function(sessionId) {
             fd.append("languages", Array.from(hybridSelectedLangs).join(","));
             fd.append("source_lang", $("#hybrid-source-lang").value);
             fd.append("translation_mode", $("#hybrid-trans-mode").value);
+            fd.append("openai_model", $("#hybrid-openai-model") ? $("#hybrid-openai-model").value : "gpt-6-luna");
 
             try {
                 const resp = await fetch("/api/hybrid/translate", { method: "POST", body: fd });
@@ -2163,6 +2216,8 @@ window.openOutputFolder = async function(sessionId) {
         fd.append("languages", languagesList.join(","));
         fd.append("source_lang", $("#hybrid-source-lang").value);
         fd.append("translation_mode", $("#hybrid-trans-mode").value);
+        fd.append("openai_model", $("#hybrid-openai-model") ? $("#hybrid-openai-model").value : "gpt-6-luna");
+        fd.append("speaker_voices", JSON.stringify(getSpeakerVoicesMap("hybrid")));
         fd.append("voice_id", $("#hybrid-voice-select").value);
         fd.append("model_id", $("#hybrid-model-select").value);
         fd.append("stability", parseFloat($("#hybrid-stability").value) / 100);
@@ -2387,7 +2442,7 @@ window.openOutputFolder = async function(sessionId) {
                         st.textContent = "✓ Готово";
                         completed++;
                         if (!acts.hasChildNodes()) {
-                            let buttons = `<a class="btn-download btn-download-primary" href="/api/hybrid/download/${hybridSessionId}/${key}" onclick="openOutputFolder('${hybridSessionId}')" download><span>🎵</span> Скачать MP3</a>`;
+                            let buttons = `<a class="btn-download btn-download-primary" href="/api/hybrid/download/${hybridSessionId}/${key}" download><span>🎵</span> Скачать MP3</a>`;
                             if (info.has_srt) {
                                 buttons += ` <a class="btn-download" href="/api/hybrid/transcript/${hybridSessionId}/${key}" download><span>📝</span> SRT</a>`;
                             }
@@ -2605,10 +2660,12 @@ window.openOutputFolder = async function(sessionId) {
             if (filtered.some(v => v.voice_id === currentSelection)) {
                 voiceSelect.value = currentSelection;
             }
+            updateSpeakersState(mode);
         }
 
         genFilter.addEventListener("change", populateRowVoices);
         ageFilter.addEventListener("change", populateRowVoices);
+        voiceSelect.addEventListener("change", () => updateSpeakersState(mode));
         
         populateRowVoices();
 

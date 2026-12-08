@@ -5,6 +5,11 @@ ElevenLabs Dubbing Web App
 """
 
 import os
+import sys
+import copy
+import re
+import shutil
+import subprocess
 import json
 import time
 import threading
@@ -109,8 +114,50 @@ DEFAULT_MODELS = [
 
 ELEVENLABS_BASE = "https://api.elevenlabs.io/v1"
 OPENAI_BASE = "https://api.openai.com/v1"
+DEFAULT_TTS_MODEL = "eleven_v4"
+DEFAULT_OPENAI_CHAT_MODEL = "gpt-6-luna"
+FALLBACK_OPENAI_CHAT_MODEL = "gpt-4o-mini"
+DEFAULT_OPENAI_STT_MODEL = "gpt-transcribe"
+FALLBACK_OPENAI_STT_MODEL = "whisper-1"
 MAX_RETRIES = 5
 POLL_INTERVAL = 10  # секунд
+
+
+def _find_ffmpeg():
+    """Возвращает путь к локальному ffmpeg.exe или системному ffmpeg."""
+    ffmpeg_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg.exe")
+    return ffmpeg_bin if os.path.exists(ffmpeg_bin) else "ffmpeg"
+
+
+def _open_dir_in_os(target):
+    """Открывает папку в файловом менеджере ОС."""
+    if os.name == "nt":
+        os.startfile(target)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", target])
+    else:
+        subprocess.Popen(["xdg-open", target])
+
+
+def _safe_filename(filename):
+    """Очищает имя файла от path traversal и недопустимых символов Windows, сохраняя Unicode."""
+    name = os.path.basename(filename or "")
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(". ")
+    return name or "upload.bin"
+
+
+def _safe_path_in_dir(base_dir, *parts):
+    """Возвращает безопасный путь внутри base_dir или None при попытке выхода за пределы."""
+    if not parts or any(not p for p in parts):
+        return None
+    base_real = os.path.realpath(base_dir)
+    target_real = os.path.realpath(os.path.join(base_real, *parts))
+    try:
+        if os.path.commonpath([base_real, target_real]) == base_real and target_real != base_real:
+            return target_real
+    except ValueError:
+        return None
+    return None
 
 LOGICLIKE_GUIDE = """
 Ты — профессиональный переводчик рекламных текстов для видеороликов. Твоя задача — адаптировать текст на целевой язык для озвучки нейтив-спикерами.
@@ -290,7 +337,7 @@ def start_dubbing():
         return jsonify({"error": "Не выбрано ни одного языка"}), 400
 
     # Сохраняем файл
-    filename = file.filename
+    filename = _safe_filename(file.filename)
     file_path = os.path.join(UPLOAD_FOLDER, filename)
     file.save(file_path)
 
@@ -354,23 +401,34 @@ LANG_ALIASES = {
     "sa": "ar",
 }
 
+def _get_lang_candidates(lang):
+    """Возвращает список вариантов кода языка с учётом алиасов."""
+    target_langs = [lang]
+    alias = LANG_ALIASES.get(lang.lower())
+    if alias and alias not in target_langs:
+        target_langs.append(alias)
+    for k, v in LANG_ALIASES.items():
+        if v == lang.lower() and k not in target_langs:
+            target_langs.append(k)
+    return target_langs
+
+
 @app.route("/api/open-folder", methods=["GET", "POST"])
 @app.route("/api/open-folder/<session_id>", methods=["GET", "POST"])
 def open_folder(session_id=None):
     """Открыть папку outputs или конкретную сессию в Проводнике Windows (Explorer) / Finder."""
-    import subprocess
     target = OUTPUT_FOLDER
     if session_id:
-        sess_dir = os.path.join(OUTPUT_FOLDER, session_id)
+        sess_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+        if not sess_dir:
+            return jsonify({"success": False, "error": "Некорректный ID сессии"}), 400
         if os.path.exists(sess_dir):
             target = sess_dir
     os.makedirs(target, exist_ok=True)
 
     # Авто-конвертация FLAC в MP3 в целевой папке
     if target and os.path.exists(target):
-        ffmpeg_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg.exe")
-        if not os.path.exists(ffmpeg_bin):
-            ffmpeg_bin = "ffmpeg"
+        ffmpeg_bin = _find_ffmpeg()
         try:
             for root, _, files in os.walk(target):
                 for f in files:
@@ -383,12 +441,7 @@ def open_folder(session_id=None):
             pass
 
     try:
-        if os.name == "nt":
-            os.startfile(target)
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", target])
-        else:
-            subprocess.Popen(["xdg-open", target])
+        _open_dir_in_os(target)
         return jsonify({"success": True, "path": target})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
@@ -397,17 +450,13 @@ def open_folder(session_id=None):
 @app.route("/api/download/<session_id>/<lang>")
 def download_audio(session_id, lang):
     """Скачать готовый медиафайл (mp4, mp3, flac, wav и любые поддерживаемые)."""
-    session_dir = os.path.join(OUTPUT_FOLDER, session_id)
+    session_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+    if not session_dir:
+        return jsonify({"error": "Некорректный ID сессии"}), 400
     if not os.path.exists(session_dir):
         return jsonify({"error": "Сессия не найдена"}), 404
 
-    target_langs = [lang]
-    alias = LANG_ALIASES.get(lang.lower())
-    if alias and alias not in target_langs:
-        target_langs.append(alias)
-    for k, v in LANG_ALIASES.items():
-        if v == lang.lower() and k not in target_langs:
-            target_langs.append(k)
+    target_langs = _get_lang_candidates(lang)
 
     # Приоритет: mp4 -> mp3 -> flac -> wav
     for cur_lang in target_langs:
@@ -418,11 +467,8 @@ def download_audio(session_id, lang):
                 if ext == ".flac":
                     mp3_path = os.path.join(session_dir, f"dubbed_{cur_lang}.mp3")
                     if not os.path.exists(mp3_path):
-                        ffmpeg_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg.exe")
-                        if not os.path.exists(ffmpeg_bin):
-                            ffmpeg_bin = "ffmpeg"
+                        ffmpeg_bin = _find_ffmpeg()
                         try:
-                            import subprocess
                             subprocess.run([ffmpeg_bin, "-y", "-i", file_path, "-q:a", "0", mp3_path], capture_output=True, timeout=30)
                         except Exception:
                             pass
@@ -442,19 +488,13 @@ def download_audio(session_id, lang):
 @app.route("/api/transcript/<session_id>/<lang>")
 def download_transcript(session_id, lang):
     """Скачать субтитры SRT."""
-    session_dir = os.path.join(OUTPUT_FOLDER, session_id)
+    session_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+    if not session_dir:
+        return jsonify({"error": "Некорректный ID сессии"}), 400
     if not os.path.exists(session_dir):
         return jsonify({"error": "Сессия не найдена"}), 404
 
-    target_langs = [lang]
-    alias = LANG_ALIASES.get(lang.lower())
-    if alias and alias not in target_langs:
-        target_langs.append(alias)
-    for k, v in LANG_ALIASES.items():
-        if v == lang.lower() and k not in target_langs:
-            target_langs.append(k)
-
-    for cur_lang in target_langs:
+    for cur_lang in _get_lang_candidates(lang):
         file_path = os.path.join(session_dir, f"subs_{cur_lang}.srt")
         if os.path.exists(file_path):
             return send_from_directory(session_dir, f"subs_{cur_lang}.srt", as_attachment=True)
@@ -517,12 +557,13 @@ def validate_openai_key():
 @app.route("/api/tts/translate", methods=["POST"])
 def tts_translate():
     """Перевод текста через ChatGPT перед озвучкой."""
-    data = request.get_json()
+    data = request.get_json() or {}
     openai_key = data.get("openai_key", "").strip()
     text = data.get("text", "").strip()
     languages = data.get("languages", [])
     source_lang = data.get("source_lang", "en")
     translation_mode = data.get("translation_mode", "simple")
+    openai_model = (data.get("openai_model") or "").strip() or None
     split_by_paragraphs = data.get("split_by_paragraphs", True)
 
     if not openai_key:
@@ -540,11 +581,11 @@ def tts_translate():
     paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
     if split_by_paragraphs and len(paragraphs) > 1:
         translations = _translate_paragraphs_with_chatgpt(
-            paragraphs, openai_key, source_lang_name, lang_names_map, translation_mode
+            paragraphs, openai_key, source_lang_name, lang_names_map, translation_mode, openai_model=openai_model
         )
     else:
         translations = _translate_with_chatgpt(
-            text, openai_key, source_lang_name, lang_names_map, translation_mode
+            text, openai_key, source_lang_name, lang_names_map, translation_mode, openai_model=openai_model
         )
 
     if translations is None:
@@ -556,15 +597,16 @@ def tts_translate():
 @app.route("/api/tts/start", methods=["POST"])
 def start_tts():
     """Запуск TTS: текст → ChatGPT перевод → ElevenLabs озвучка."""
-    data = request.get_json()
+    data = request.get_json() or {}
     elevenlabs_key = data.get("elevenlabs_key", "").strip()
     openai_key = data.get("openai_key", "").strip()
     text = data.get("text", "").strip()
     languages = data.get("languages", [])
     source_lang = data.get("source_lang", "en")
     translation_mode = data.get("translation_mode", "simple")
+    openai_model = (data.get("openai_model") or "").strip() or None
     voice_id = data.get("voice_id", "")
-    model_id = data.get("model_id", "eleven_multilingual_v2")
+    model_id = data.get("model_id", DEFAULT_TTS_MODEL)
     stability = float(data.get("stability", 0.5))
     similarity = float(data.get("similarity", 0.75))
     style = float(data.get("style", 0.0))
@@ -623,7 +665,7 @@ def start_tts():
         args=(session_id, text, elevenlabs_key, openai_key,
               source_lang, languages, voice_id, speed, target_duration,
               model_id, stability, similarity, style, use_boost, translation_mode,
-              translations, max_words_per_sub, split_by_paragraphs, create_subtitles, speaker_voices),
+              translations, max_words_per_sub, split_by_paragraphs, create_subtitles, speaker_voices, openai_model),
         daemon=True,
     )
     thread.start()
@@ -644,19 +686,13 @@ def get_tts_status(session_id):
 @app.route("/api/tts/download/<session_id>/<lang>")
 def download_tts_audio(session_id, lang):
     """Скачать TTS аудиофайл."""
-    session_dir = os.path.join(OUTPUT_FOLDER, session_id)
+    session_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+    if not session_dir:
+        return jsonify({"error": "Некорректный ID сессии"}), 400
     if not os.path.exists(session_dir):
         return jsonify({"error": "Сессия не найдена"}), 404
 
-    target_langs = [lang]
-    alias = LANG_ALIASES.get(lang.lower())
-    if alias and alias not in target_langs:
-        target_langs.append(alias)
-    for k, v in LANG_ALIASES.items():
-        if v == lang.lower() and k not in target_langs:
-            target_langs.append(k)
-
-    for cur_lang in target_langs:
+    for cur_lang in _get_lang_candidates(lang):
         for ext in [".mp3", ".wav", ".flac", ".ogg", ".m4a"]:
             file_path = os.path.join(session_dir, f"tts_{cur_lang}{ext}")
             if os.path.exists(file_path):
@@ -667,19 +703,13 @@ def download_tts_audio(session_id, lang):
 @app.route("/api/tts/transcript/<session_id>/<lang>")
 def download_tts_transcript(session_id, lang):
     """Скачать субтитры SRT для TTS."""
-    session_dir = os.path.join(OUTPUT_FOLDER, session_id)
+    session_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+    if not session_dir:
+        return jsonify({"error": "Некорректный ID сессии"}), 400
     if not os.path.exists(session_dir):
         return jsonify({"error": "Сессия не найдена"}), 404
 
-    target_langs = [lang]
-    alias = LANG_ALIASES.get(lang.lower())
-    if alias and alias not in target_langs:
-        target_langs.append(alias)
-    for k, v in LANG_ALIASES.items():
-        if v == lang.lower() and k not in target_langs:
-            target_langs.append(k)
-
-    for cur_lang in target_langs:
+    for cur_lang in _get_lang_candidates(lang):
         for fname in [f"tts_{cur_lang}.srt", f"subs_{cur_lang}.srt"]:
             file_path = os.path.join(session_dir, fname)
             if os.path.exists(file_path):
@@ -690,11 +720,9 @@ def download_tts_transcript(session_id, lang):
 @app.route("/api/export", methods=["POST"])
 def export_file():
     """Копирует сгенерированные файлы (аудио, видео, SRT) в локальную папку проекта."""
-    import shutil
-    import re
     from datetime import datetime
 
-    data = request.get_json()
+    data = request.get_json() or {}
     session_type = data.get("session_type", "tts")
     session_id = data.get("session_id", "").strip()
     lang = data.get("lang", "").strip()
@@ -705,8 +733,13 @@ def export_file():
     if not export_dir:
         return jsonify({"error": "Не указан абсолютный путь к папке экспорта"}), 400
 
+    session_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+    if not session_dir:
+        return jsonify({"error": "Некорректный ID сессии"}), 400
+    if not os.path.exists(session_dir):
+        return jsonify({"error": "Сессия не найдена"}), 404
+
     # Создаем имя подпапки с числом и временем создания перевода (из session_id)
-    folder_name = "Export"
     digits = re.findall(r"\d+", session_id)
     if digits:
         try:
@@ -727,29 +760,50 @@ def export_file():
         except Exception as e:
             return jsonify({"error": f"Не удалось создать папку экспорта: {str(e)}"}), 400
 
-    # Определяем пути исходных файлов
+    # Определяем пути исходных файлов с учетом алиасов и реальных имен
     src_media_path = None
     src_srt_path = None
     ext = ".mp3"
+    lang_candidates = _get_lang_candidates(lang)
 
     if session_type == "tts":
-        src_media_path = os.path.join(OUTPUT_FOLDER, session_id, f"tts_{lang}.mp3")
-        src_srt_path = os.path.join(OUTPUT_FOLDER, session_id, f"tts_{lang}.srt")
-        ext = ".mp3"
-    elif session_type == "dubbing":
-        with tasks_lock:
-            task = dubbing_tasks.get(session_id, {}).get(lang, {})
-            file_path = task.get("file_path", "")
-            if file_path and os.path.exists(file_path):
-                ext = os.path.splitext(file_path)[1]
-            else:
-                ext = ".mp4"
-        src_media_path = os.path.join(OUTPUT_FOLDER, session_id, f"dubbing_{lang}{ext}")
-        src_srt_path = os.path.join(OUTPUT_FOLDER, session_id, f"dubbing_{lang}.srt")
+        media_prefixes = [f"tts_{c}" for c in lang_candidates]
+        media_exts = [".mp3", ".wav", ".flac", ".ogg", ".m4a"]
+        srt_names = [name for c in lang_candidates for name in (f"tts_{c}.srt", f"subs_{c}.srt")]
     elif session_type == "hybrid":
-        src_media_path = os.path.join(OUTPUT_FOLDER, session_id, f"hybrid_{lang}.mp3")
-        src_srt_path = os.path.join(OUTPUT_FOLDER, session_id, f"hybrid_{lang}.srt")
-        ext = ".mp3"
+        media_prefixes = [f"hybrid_{c}" for c in lang_candidates]
+        media_exts = [".mp3", ".wav", ".flac", ".ogg", ".m4a"]
+        srt_names = [name for c in lang_candidates for name in (f"hybrid_{c}.srt", f"subs_{c}.srt")]
+    else:  # dubbing
+        media_prefixes = [f"dubbed_{c}" for c in lang_candidates]
+        media_exts = [".mp4", ".mp3", ".flac", ".wav", ".m4a", ".webm", ".ogg"]
+        srt_names = [name for c in lang_candidates for name in (f"subs_{c}.srt", f"dubbed_{c}.srt")]
+
+    for prefix in media_prefixes:
+        for cand_ext in media_exts:
+            cand_path = os.path.join(session_dir, f"{prefix}{cand_ext}")
+            if os.path.exists(cand_path):
+                if session_type == "dubbing" and cand_ext == ".flac":
+                    mp3_path = os.path.join(session_dir, f"{prefix}.mp3")
+                    if not os.path.exists(mp3_path):
+                        ffmpeg_bin = _find_ffmpeg()
+                        try:
+                            subprocess.run([ffmpeg_bin, "-y", "-i", cand_path, "-q:a", "0", mp3_path], capture_output=True, timeout=30)
+                        except Exception:
+                            pass
+                    if os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 100:
+                        cand_path = mp3_path
+                src_media_path = cand_path
+                ext = os.path.splitext(cand_path)[1]
+                break
+        if src_media_path:
+            break
+
+    for sname in srt_names:
+        cand_srt = os.path.join(session_dir, sname)
+        if os.path.exists(cand_srt):
+            src_srt_path = cand_srt
+            break
 
     copied_files = []
     errors = []
@@ -763,7 +817,7 @@ def export_file():
             copied_files.append(dst_media_name)
         except Exception as e:
             errors.append(f"Ошибка копирования медиа: {str(e)}")
-    
+
     # Копируем SRT файл (если существует)
     if src_srt_path and os.path.exists(src_srt_path):
         dst_srt_name = f"{lang}.srt"
@@ -777,11 +831,11 @@ def export_file():
     if not copied_files:
         return jsonify({"error": f"Исходные файлы не найдены для экспорта. Ошибки: {'; '.join(errors)}" if errors else "Файлы не найдены"}), 404
 
-    # Открываем папку в проводнике Windows для мгновенного доступа пользователя
+    # Открываем папку в файловом менеджере ОС для мгновенного доступа пользователя
     try:
-        os.startfile(os.path.abspath(final_export_dir))
+        _open_dir_in_os(os.path.abspath(final_export_dir))
     except Exception as e:
-        print(f"[WARN] Failed to open folder in explorer: {e}")
+        print(f"[WARN] Failed to open folder: {e}")
 
     if errors:
         return jsonify({
@@ -838,9 +892,9 @@ def _parse_script_paragraphs(text, speaker_voices, default_voice_id):
 
 def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                    source_lang, lang_list, voice_id, speed=1.0, target_duration=None,
-                   model_id="eleven_multilingual_v2", stability=0.5, similarity=0.75, style=0.0, use_boost=True,
+                   model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
                    translation_mode="simple", translations=None, max_words_per_sub=0,
-                   split_by_paragraphs=True, create_subtitles=True, speaker_voices=None):
+                   split_by_paragraphs=True, create_subtitles=True, speaker_voices=None, openai_model=None):
     """Переводит текст через ChatGPT, затем озвучивает через ElevenLabs TTS."""
     session_dir = os.path.join(OUTPUT_FOLDER, session_id)
     os.makedirs(session_dir, exist_ok=True)
@@ -857,7 +911,7 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
 
         if split_by_paragraphs and len(cleaned_texts) > 1:
             translated_dict = _translate_paragraphs_with_chatgpt(
-                cleaned_texts, openai_key, source_lang_name, lang_names_map, translation_mode
+                cleaned_texts, openai_key, source_lang_name, lang_names_map, translation_mode, openai_model=openai_model
             )
             if translated_dict:
                 translations = {}
@@ -877,7 +931,7 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
         else:
             cleaned_text = "\n\n".join(cleaned_texts)
             translations = _translate_with_chatgpt(
-                cleaned_text, openai_key, source_lang_name, lang_names_map, translation_mode
+                cleaned_text, openai_key, source_lang_name, lang_names_map, translation_mode, openai_model=openai_model
             )
 
         if translations is None:
@@ -950,7 +1004,9 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                     trial_durs.append(actual_dur if actual_dur else 1.0)
 
                 total_natural_dur = sum(trial_durs)
-                # Перегенерируем сегменты пропорционально масштабу
+                if total_natural_dur <= 0:
+                    total_natural_dur = 1.0
+                # Перегенерируем сегменты пропорционально масштабу (переиспользуем пробный файл при близкой длительности)
                 for i, para in enumerate(paragraphs):
                     seg_target_dur = trial_durs[i] * (target_duration / total_natural_dur)
                     seg_path = os.path.join(lang_dir, f"seg_{i:04d}.mp3")
@@ -960,7 +1016,8 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                     res = _generate_tts(para["text"], elevenlabs_key, seg_voice_id, lang_dir, f"seg_{i:04d}",
                                         speed=speed, target_duration=seg_target_dur,
                                         model_id=model_id, stability=stability, similarity=similarity,
-                                        style=style, use_boost=use_boost, srt_path=seg_srt, max_words_per_sub=max_words_per_sub)
+                                        style=style, use_boost=use_boost, srt_path=seg_srt, max_words_per_sub=max_words_per_sub,
+                                        known_natural_duration=trial_durs[i])
                     if res.get("error"):
                         return lang, {"error": f"Ошибка масштабирования абзаца {i+1}: {res['error']}"}
                     
@@ -1044,7 +1101,79 @@ def _run_tts_batch(session_id, text, elevenlabs_key, openai_key,
                     tts_tasks[session_id][lang]["has_srt"] = os.path.exists(srt_path) and create_subtitles
 
 
-def _translate_paragraphs_with_chatgpt(paragraphs, openai_key, source_lang_name, lang_names_map, translation_mode="simple"):
+def _strip_markdown_fences(content):
+    content = (content or "").strip()
+    if content.startswith("```"):
+        content = content.split("\n", 1)[1] if "\n" in content else content[3:]
+        if content.endswith("```"):
+            content = content[:-3]
+        content = content.strip()
+    return content
+
+
+def _call_openai_chat(openai_key, messages, model=None, json_mode=True, temperature=0.3, timeout=120):
+    """Вызов OpenAI Chat Completions с json_mode и автоматическим фолбэком при несовместимых параметрах/моделях."""
+    target_model = (model or DEFAULT_OPENAI_CHAT_MODEL).strip() or DEFAULT_OPENAI_CHAT_MODEL
+    tried_models = [target_model]
+    if target_model != FALLBACK_OPENAI_CHAT_MODEL:
+        tried_models.append(FALLBACK_OPENAI_CHAT_MODEL)
+
+    for cur_model in tried_models:
+        use_temp = temperature is not None
+        use_json_mode = json_mode
+
+        for _ in range(3):
+            payload = {
+                "model": cur_model,
+                "messages": messages,
+            }
+            if use_temp:
+                payload["temperature"] = temperature
+            if use_json_mode:
+                payload["response_format"] = {"type": "json_object"}
+
+            try:
+                resp = http_requests.post(
+                    f"{OPENAI_BASE}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {openai_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=timeout,
+                )
+            except Exception as e:
+                print(f"[ERROR] OpenAI chat exception ({cur_model}): {e}")
+                break
+
+            if resp.status_code == 200:
+                content = resp.json()["choices"][0]["message"]["content"]
+                return _strip_markdown_fences(content)
+
+            err_text = resp.text[:400].lower()
+            print(f"[WARN] OpenAI chat HTTP {resp.status_code} ({cur_model}): {resp.text[:300]}")
+
+            if resp.status_code == 400:
+                retried_param = False
+                if use_temp and "temperature" in err_text:
+                    use_temp = False
+                    retried_param = True
+                if use_json_mode and "response_format" in err_text:
+                    use_json_mode = False
+                    retried_param = True
+                if retried_param:
+                    continue
+
+            if resp.status_code == 404 or (resp.status_code == 400 and "model" in err_text):
+                print(f"[WARN] Model {cur_model} unavailable, trying fallback if present.")
+                break
+
+            break
+
+    return None
+
+
+def _translate_paragraphs_with_chatgpt(paragraphs, openai_key, source_lang_name, lang_names_map, translation_mode="simple", openai_model=None):
     """
     Переводит список абзацев через ChatGPT, возвращая словарь с переводами.
     Ответ гарантированно сохраняет структуру и количество абзацев.
@@ -1056,9 +1185,9 @@ def _translate_paragraphs_with_chatgpt(paragraphs, openai_key, source_lang_name,
     lang_instructions = ", ".join(
         [f'{code} ({name})' for code, name in lang_names_map.items()]
     )
-    
+
     numbered_paras = "\n".join([f"{i+1}. {p}" for i, p in enumerate(paragraphs)])
-    
+
     prompt = (
         f"Translate the following numbered paragraphs from {source_lang_name} into these languages: "
         f"{lang_instructions}.\n\n"
@@ -1069,51 +1198,36 @@ def _translate_paragraphs_with_chatgpt(paragraphs, openai_key, source_lang_name,
         f"Paragraphs to translate:\n{numbered_paras}"
     )
 
+    content = _call_openai_chat(
+        openai_key,
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        model=openai_model,
+        json_mode=True,
+        temperature=0.3,
+        timeout=120,
+    )
+    if not content:
+        return None
+
     try:
-        resp = http_requests.post(
-            f"{OPENAI_BASE}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {openai_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": "gpt-4o-mini",
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.3,
-            },
-            timeout=120,
-        )
-
-        if resp.status_code != 200:
-            print(f"[ERROR] ChatGPT paragraph translation failed: HTTP {resp.status_code}")
-            return None
-
-        content = resp.json()["choices"][0]["message"]["content"].strip()
-        if content.startswith("```"):
-            content = content.split("\n", 1)[1] if "\n" in content else content[3:]
-            if content.endswith("```"):
-                content = content[:-3]
-            content = content.strip()
-            
         data = json.loads(content)
         validated = {}
         for lang in lang_names_map.keys():
             if lang in data and isinstance(data[lang], list) and len(data[lang]) == len(paragraphs):
-                # Объединяем обратно с двойными переносами строк
                 validated[lang] = "\n\n".join(data[lang])
             else:
                 print(f"[WARN] Incomplete translation for language {lang}. Fallback.")
                 return None
         return validated
     except Exception as e:
-        print(f"[ERROR] ChatGPT paragraph translation exception: {e}")
+        print(f"[ERROR] ChatGPT paragraph translation parse exception: {e}")
         return None
 
 
-def _translate_with_chatgpt(text, openai_key, source_lang_name, lang_names_map, translation_mode="simple"):
+def _translate_with_chatgpt(text, openai_key, source_lang_name, lang_names_map, translation_mode="simple", openai_model=None):
     """Переводит текст на несколько языков через OpenAI ChatGPT."""
     system_prompt = "You are a professional translator. Always respond with valid JSON only."
     if translation_mode == "logiclike":
@@ -1131,38 +1245,24 @@ def _translate_with_chatgpt(text, openai_key, source_lang_name, lang_names_map, 
         f"Text to translate:\n{text}"
     )
 
+    content = _call_openai_chat(
+        openai_key,
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        model=openai_model,
+        json_mode=True,
+        temperature=0.3,
+        timeout=120,
+    )
+    if not content:
+        return None
+
     try:
-        resp = http_requests.post(
-            f"{OPENAI_BASE}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {openai_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": "gpt-4o-mini",
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.3,
-            },
-            timeout=120,
-        )
-
-        if resp.status_code != 200:
-            print(f"[ERROR] ChatGPT translation failed: HTTP {resp.status_code}")
-            return None
-
-        content = resp.json()["choices"][0]["message"]["content"].strip()
-        # Убираем markdown-обёртку если есть
-        if content.startswith("```"):
-            content = content.split("\n", 1)[1] if "\n" in content else content[3:]
-            if content.endswith("```"):
-                content = content[:-3]
-            content = content.strip()
         return json.loads(content)
     except Exception as e:
-        print(f"[ERROR] ChatGPT translation exception: {e}")
+        print(f"[ERROR] ChatGPT translation parse exception: {e}")
         return None
 
 
@@ -1193,9 +1293,7 @@ def _adjust_audio_speed_ffmpeg(file_path, target_duration):
         return
 
     # Call local ffmpeg.exe
-    ffmpeg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg.exe")
-    if not os.path.exists(ffmpeg_path):
-        ffmpeg_path = "ffmpeg"  # Fallback to PATH if not local
+    ffmpeg_path = _find_ffmpeg()
         
     temp_out = file_path + ".temp.mp3"
     
@@ -1333,53 +1431,62 @@ def _merge_srt_files(srt_paths, output_path, durations):
 
 
 def _generate_tts(text, api_key, voice_id, output_dir, lang, speed=1.0, target_duration=None,
-                  model_id="eleven_multilingual_v2", stability=0.5, similarity=0.75, style=0.0, use_boost=True,
-                  srt_path=None, max_words_per_sub=0):
-    """Генерирует аудио через ElevenLabs TTS API."""
+                  model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
+                  srt_path=None, max_words_per_sub=0, known_natural_duration=None):
+    """Генерирует аудио через ElevenLabs TTS API с оптимизацией числа вызовов."""
     if lang.startswith("seg_"):
         out_path = os.path.join(output_dir, f"{lang}.mp3")
     else:
         out_path = os.path.join(output_dir, f"tts_{lang}.mp3")
 
     if target_duration and target_duration > 0:
-        # Шаг 1: Пробная генерация для определения натуральной длительности
-        result = _call_tts_api(text, api_key, voice_id, out_path, speed=1.0,
-                               model_id=model_id, stability=stability, similarity=similarity,
-                               style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
-        if result.get("error"):
-            return result
-        
-        # Шаг 2: Вычисляем нужную скорость и перегенерируем с native-скоростью в пределах [0.7, 1.2]
-        actual_dur = _get_mp3_duration(out_path)
+        # Шаг 1: Если уже есть файл натуральной скорости (из сценария А), переиспользуем его
+        if known_natural_duration is not None and known_natural_duration > 0 and os.path.exists(out_path):
+            actual_dur = known_natural_duration
+        else:
+            result = _call_tts_api(text, api_key, voice_id, out_path, speed=1.0,
+                                   model_id=model_id, stability=stability, similarity=similarity,
+                                   style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
+            if result.get("error"):
+                return result
+            actual_dur = _get_mp3_duration(out_path)
+
+        # Шаг 2: Если длительность уже в пределах ±5% от целевой, пропускаем повторный платный запрос
         if actual_dur and actual_dur > 0:
             needed_factor = actual_dur / target_duration
+            if abs(needed_factor - 1.0) <= 0.05:
+                if abs(actual_dur - target_duration) > 0.015:
+                    print(f"[TTS] {lang}: natural={actual_dur:.3f}s within 5% of target={target_duration:.3f}s -> ffmpeg match only")
+                    _adjust_audio_speed_ffmpeg(out_path, target_duration)
+                    if srt_path and os.path.exists(srt_path):
+                        _scale_srt_timestamps(srt_path, target_duration / actual_dur)
+                return {"ok": True}
+
             el_speed = max(0.7, min(1.2, needed_factor))
-            
-            # Перегенерируем с native-скоростью ElevenLabs для лучшего качества
             print(f"[TTS] {lang}: natural={actual_dur:.3f}s, target={target_duration:.3f}s, native_speed={el_speed:.2f}")
             result = _call_tts_api(text, api_key, voice_id, out_path, speed=el_speed,
                                    model_id=model_id, stability=stability, similarity=similarity,
                                    style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
-            
-            # Измеряем новую длительность
+            if result.get("error"):
+                return result
+
             new_dur = _get_mp3_duration(out_path)
-            if new_dur and new_dur > 0:
-                # Если все еще есть нестыковка с target_duration, дотягиваем с помощью ffmpeg
-                if abs(new_dur - target_duration) > 0.01:
-                    print(f"[TTS] Precise matching via ffmpeg: current={new_dur:.3f}s, target={target_duration:.3f}s")
-                    _adjust_audio_speed_ffmpeg(out_path, target_duration)
-                    if srt_path and os.path.exists(srt_path):
-                        _scale_srt_timestamps(srt_path, target_duration / new_dur)
+            if new_dur and new_dur > 0 and abs(new_dur - target_duration) > 0.015:
+                print(f"[TTS] Precise matching via ffmpeg: current={new_dur:.3f}s, target={target_duration:.3f}s")
+                _adjust_audio_speed_ffmpeg(out_path, target_duration)
+                if srt_path and os.path.exists(srt_path):
+                    _scale_srt_timestamps(srt_path, target_duration / new_dur)
             return result
-        return result
+        return {"ok": True}
     else:
         # Без target_duration: используем переданный speed
         result = _call_tts_api(text, api_key, voice_id, out_path, speed=speed,
-                              model_id=model_id, stability=stability, similarity=similarity,
-                              style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
-        
-        # Если переданный speed выходит за границы [0.7, 1.2], мы применили clamped_speed в _call_tts_api.
-        # Дотягиваем остаток с помощью ffmpeg
+                               model_id=model_id, stability=stability, similarity=similarity,
+                               style=style, use_boost=use_boost, srt_path=srt_path, max_words_per_sub=max_words_per_sub)
+        if result.get("error"):
+            return result
+
+        # Если переданный speed выходит за границы [0.7, 1.2], дотягиваем остаток через ffmpeg
         if abs(speed - 1.0) > 0.01:
             clamped_speed = max(0.7, min(1.2, speed))
             rem_factor = speed / clamped_speed
@@ -1395,7 +1502,7 @@ def _generate_tts(text, api_key, voice_id, output_dir, lang, speed=1.0, target_d
 
 
 def _call_tts_api(text, api_key, voice_id, out_path, speed=1.0,
-                  model_id="eleven_multilingual_v2", stability=0.5, similarity=0.75, style=0.0, use_boost=True,
+                  model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
                   srt_path=None, max_words_per_sub=0):
     """Непосредственный вызов ElevenLabs TTS API."""
     import base64
@@ -1611,6 +1718,7 @@ def hybrid_translate():
     languages = request.form.get("languages", "")
     source_lang = request.form.get("source_lang", "en").strip()
     translation_mode = request.form.get("translation_mode", "simple").strip()
+    openai_model = (request.form.get("openai_model") or "").strip() or None
 
     if not openai_key:
         return jsonify({"error": "Не указан API-ключ OpenAI"}), 400
@@ -1627,11 +1735,11 @@ def hybrid_translate():
 
     # Создаем сессионное имя файла
     session_prefix = f"hybrid_preview_{int(time.time() * 1000)}_"
-    filename = session_prefix + file.filename
+    filename = session_prefix + _safe_filename(file.filename)
     file_path = os.path.join(UPLOAD_FOLDER, filename)
     file.save(file_path)
 
-    # 1.  Транскрибируем Whisper
+    # 1.  Транскрибируем STT (gpt-transcribe / whisper-1)
     segments = _whisper_transcribe(file_path, openai_key, source_lang)
     if segments is None:
         return jsonify({"error": "Не удалось распознать аудио через Whisper"}), 500
@@ -1642,7 +1750,7 @@ def hybrid_translate():
         lang_name = SUPPORTED_LANGUAGES.get(lang, {}).get("nameEn", lang)
         src_name = SUPPORTED_LANGUAGES.get(source_lang, {}).get("nameEn", source_lang)
         translated_segs = _translate_segments_chatgpt(
-            segments, openai_key, src_name, lang, lang_name, translation_mode
+            segments, openai_key, src_name, lang, lang_name, translation_mode, openai_model=openai_model
         )
         if translated_segs:
             translated_by_lang[lang] = translated_segs
@@ -1664,8 +1772,9 @@ def start_hybrid():
     languages = request.form.get("languages", "")
     source_lang = request.form.get("source_lang", "en").strip()
     translation_mode = request.form.get("translation_mode", "simple").strip()
+    openai_model = (request.form.get("openai_model") or "").strip() or None
     voice_id = request.form.get("voice_id", "").strip()
-    model_id = request.form.get("model_id", "eleven_multilingual_v2").strip()
+    model_id = request.form.get("model_id", DEFAULT_TTS_MODEL).strip() or DEFAULT_TTS_MODEL
     stability = float(request.form.get("stability", "0.5"))
     similarity = float(request.form.get("similarity", "0.75"))
     style = float(request.form.get("style", "0.0"))
@@ -1680,6 +1789,14 @@ def start_hybrid():
     max_words_per_sub = int(request.form.get("max_words_per_sub", "0"))
     create_subtitles = request.form.get("create_subtitles") == "true"
 
+    speaker_voices = None
+    speaker_voices_json = request.form.get("speaker_voices")
+    if speaker_voices_json:
+        try:
+            speaker_voices = json.loads(speaker_voices_json)
+        except Exception as e:
+            print(f"[WARN] Parsing speaker_voices JSON: {e}")
+
     # Мы разрешаем не указывать openai_key, если переданы готовые переводы
     translations_json = request.form.get("translations")
     if not translations_json and not openai_key:
@@ -1687,15 +1804,24 @@ def start_hybrid():
     if not elevenlabs_key:
         return jsonify({"error": "Не указан API-ключ ElevenLabs"}), 400
 
-    # Проверяем файл или путь к файлу
+    # Проверяем файл или путь к файлу (путь обязан находиться внутри UPLOAD_FOLDER)
     file_path = request.form.get("file_path", "").strip()
-    if not file_path:
+    if file_path:
+        upload_real = os.path.realpath(UPLOAD_FOLDER)
+        target_real = os.path.realpath(file_path)
+        try:
+            if os.path.commonpath([upload_real, target_real]) != upload_real or target_real == upload_real:
+                return jsonify({"error": "Недопустимый путь к файлу"}), 400
+        except ValueError:
+            return jsonify({"error": "Недопустимый путь к файлу"}), 400
+        file_path = target_real
+    else:
         if "file" not in request.files:
             return jsonify({"error": "Файл не загружен"}), 400
         file = request.files["file"]
         if not file.filename:
             return jsonify({"error": "Пустое имя файла"}), 400
-        filename = file.filename
+        filename = _safe_filename(file.filename)
         file_path = os.path.join(UPLOAD_FOLDER, filename)
         file.save(file_path)
 
@@ -1718,8 +1844,9 @@ def start_hybrid():
             translations_data = json.loads(translations_json)
             # Структура: { lang: [ {start, end, text}, ... ] }
             translations = translations_data
-            first_lang = list(translations.keys())[0]
-            segments = translations[first_lang]
+            if translations:
+                first_lang = list(translations.keys())[0]
+                segments = translations[first_lang]
         except Exception as e:
             print(f"[ERROR] Parsing translations JSON: {e}")
 
@@ -1738,7 +1865,7 @@ def start_hybrid():
         args=(session_id, file_path, elevenlabs_key, openai_key,
               source_lang, lang_list, voice_id, speed, target_duration,
               model_id, stability, similarity, style, use_boost, translation_mode,
-              segments, translations, max_words_per_sub, create_subtitles),
+              segments, translations, max_words_per_sub, create_subtitles, openai_model, speaker_voices),
         daemon=True,
     )
     thread.start()
@@ -1757,19 +1884,13 @@ def get_hybrid_status(session_id):
 
 @app.route("/api/hybrid/download/<session_id>/<lang>")
 def download_hybrid_audio(session_id, lang):
-    session_dir = os.path.join(OUTPUT_FOLDER, session_id)
+    session_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+    if not session_dir:
+        return jsonify({"error": "Некорректный ID сессии"}), 400
     if not os.path.exists(session_dir):
         return jsonify({"error": "Сессия не найдена"}), 404
 
-    target_langs = [lang]
-    alias = LANG_ALIASES.get(lang.lower())
-    if alias and alias not in target_langs:
-        target_langs.append(alias)
-    for k, v in LANG_ALIASES.items():
-        if v == lang.lower() and k not in target_langs:
-            target_langs.append(k)
-
-    for cur_lang in target_langs:
+    for cur_lang in _get_lang_candidates(lang):
         for ext in [".mp3", ".wav", ".flac", ".ogg", ".m4a"]:
             file_path = os.path.join(session_dir, f"hybrid_{cur_lang}{ext}")
             if os.path.exists(file_path):
@@ -1779,19 +1900,13 @@ def download_hybrid_audio(session_id, lang):
 
 @app.route("/api/hybrid/transcript/<session_id>/<lang>")
 def download_hybrid_srt(session_id, lang):
-    session_dir = os.path.join(OUTPUT_FOLDER, session_id)
+    session_dir = _safe_path_in_dir(OUTPUT_FOLDER, session_id)
+    if not session_dir:
+        return jsonify({"error": "Некорректный ID сессии"}), 400
     if not os.path.exists(session_dir):
         return jsonify({"error": "Сессия не найдена"}), 404
 
-    target_langs = [lang]
-    alias = LANG_ALIASES.get(lang.lower())
-    if alias and alias not in target_langs:
-        target_langs.append(alias)
-    for k, v in LANG_ALIASES.items():
-        if v == lang.lower() and k not in target_langs:
-            target_langs.append(k)
-
-    for cur_lang in target_langs:
+    for cur_lang in _get_lang_candidates(lang):
         for fname in [f"hybrid_{cur_lang}.srt", f"subs_{cur_lang}.srt"]:
             file_path = os.path.join(session_dir, fname)
             if os.path.exists(file_path):
@@ -1803,50 +1918,56 @@ def download_hybrid_srt(session_id, lang):
 
 def _run_hybrid_batch(session_id, file_path, elevenlabs_key, openai_key,
                       source_lang, lang_list, voice_id, speed, target_duration=None,
-                      model_id="eleven_multilingual_v2", stability=0.5, similarity=0.75, style=0.0, use_boost=True,
-                      translation_mode="simple", segments=None, translations=None, max_words_per_sub=0, create_subtitles=True):
-    """Whisper → ChatGPT translate segments → ElevenLabs TTS → combine."""
+                      model_id=DEFAULT_TTS_MODEL, stability=0.5, similarity=0.75, style=0.0, use_boost=True,
+                      translation_mode="simple", segments=None, translations=None, max_words_per_sub=0, create_subtitles=True,
+                      openai_model=None, speaker_voices=None):
+    """Whisper/STT → ChatGPT translate segments → ElevenLabs TTS → combine."""
     session_dir = os.path.join(OUTPUT_FOLDER, session_id)
     os.makedirs(session_dir, exist_ok=True)
 
-    # Шаг 1: Транскрибируем через Whisper (если не переданы готовые переводы)
+    # Шаг 1: Транскрибируем (если не переданы готовые переводы)
     if segments is None:
-        with tasks_lock:
-            hybrid_tasks[session_id]["_meta"]["status"] = "transcribing"
-
-        segments = _whisper_transcribe(file_path, openai_key, source_lang)
-        if segments is None:
+        if translations:
+            first_key = next(iter(translations))
+            segments = translations[first_key]
+        else:
             with tasks_lock:
-                hybrid_tasks[session_id]["_meta"]["status"] = "failed"
-                for lang in lang_list:
-                    hybrid_tasks[session_id][lang]["status"] = "failed"
-                    hybrid_tasks[session_id][lang]["error"] = "Ошибка транскрипции Whisper"
-            return
+                hybrid_tasks[session_id]["_meta"]["status"] = "transcribing"
+
+            segments = _whisper_transcribe(file_path, openai_key, source_lang)
+            if segments is None:
+                with tasks_lock:
+                    hybrid_tasks[session_id]["_meta"]["status"] = "failed"
+                    for lang in lang_list:
+                        hybrid_tasks[session_id][lang]["status"] = "failed"
+                        hybrid_tasks[session_id][lang]["error"] = "Ошибка транскрипции аудио"
+                return
+
+    base_segments = copy.deepcopy(segments)
 
     with tasks_lock:
         hybrid_tasks[session_id]["_meta"]["status"] = "translating"
-        hybrid_tasks[session_id]["_meta"]["segments"] = len(segments)
+        hybrid_tasks[session_id]["_meta"]["segments"] = len(base_segments)
 
-    # Шаг 2: Для каждого языка — перевести сегменты и озвучить
+    # Шаг 2: Для каждого языка — перевести сегменты и озвучить без мутации общих объектов
     def process_language(lang):
         try:
-            # Восстанавливаем segments из translations[lang] если исходные segments пусты
-            nonlocal segments
-            if not segments and translations and lang in translations:
-                segments = translations[lang]
+            lang_base_segments = base_segments
+            if not lang_base_segments and translations and lang in translations:
+                lang_base_segments = copy.deepcopy(translations[lang])
 
             with tasks_lock:
                 hybrid_tasks[session_id][lang]["status"] = "translating"
-                hybrid_tasks[session_id][lang]["segments_count"] = len(segments) if segments else 0
+                hybrid_tasks[session_id][lang]["segments_count"] = len(lang_base_segments) if lang_base_segments else 0
 
-            # Перевод всех сегментов одним запросом (или берем готовый)
+            # Перевод всех сегментов одним запросом (или берем изолированную копию готового)
             if translations and lang in translations:
-                translated_segs = translations[lang]
+                translated_segs = copy.deepcopy(translations[lang])
             else:
                 lang_name = SUPPORTED_LANGUAGES.get(lang, {}).get("nameEn", lang)
                 src_name = SUPPORTED_LANGUAGES.get(source_lang, {}).get("nameEn", source_lang)
                 translated_segs = _translate_segments_chatgpt(
-                    segments, openai_key, src_name, lang, lang_name, translation_mode
+                    lang_base_segments, openai_key, src_name, lang, lang_name, translation_mode, openai_model=openai_model
                 )
 
             if not translated_segs:
@@ -1859,14 +1980,18 @@ def _run_hybrid_batch(session_id, file_path, elevenlabs_key, openai_key,
             lang_dir = os.path.join(session_dir, lang)
             os.makedirs(lang_dir, exist_ok=True)
 
-            total_original_dur = segments[-1]["end"] - segments[0]["start"] if segments else 1
+            total_original_dur = (
+                max(0.1, lang_base_segments[-1]["end"] - lang_base_segments[0]["start"])
+                if lang_base_segments else 1.0
+            )
 
             current_time = 0.0
             for i, seg in enumerate(translated_segs):
-                orig_dur = segments[i]["end"] - segments[i]["start"]
-                
-                # Если задана глобальная целевая длительность, масштабируем сегмент
-                # Иначе используем оригинальную длительность сегмента как цель
+                if i < len(lang_base_segments):
+                    orig_dur = max(0.2, lang_base_segments[i]["end"] - lang_base_segments[i]["start"])
+                else:
+                    orig_dur = max(0.2, float(seg.get("end", 1.0)) - float(seg.get("start", 0.0)))
+
                 if target_duration:
                     seg_target_dur = orig_dur * (target_duration / total_original_dur)
                 else:
@@ -1883,12 +2008,10 @@ def _run_hybrid_batch(session_id, file_path, elevenlabs_key, openai_key,
                 if result.get("error"):
                     print(f"[HYBRID] {lang} seg {i} failed: {result['error']}")
 
-                # Measure the actual duration of the generated segment
                 actual_dur = _get_mp3_duration(seg_path)
                 if not actual_dur:
-                    # Fallback to the target duration if we failed to measure
                     actual_dur = seg_target_dur
-                
+
                 seg["start"] = current_time
                 seg["end"] = current_time + actual_dur
                 current_time += actual_dur
@@ -1925,85 +2048,90 @@ def _run_hybrid_batch(session_id, file_path, elevenlabs_key, openai_key,
 
 
 def _whisper_transcribe(file_path, openai_key, source_lang):
-    """Транскрибировать аудио через OpenAI Whisper API."""
-    try:
-        with open(file_path, "rb") as f:
-            resp = http_requests.post(
-                f"{OPENAI_BASE}/audio/transcriptions",
-                headers={"Authorization": f"Bearer {openai_key}"},
-                files={"file": (os.path.basename(file_path), f)},
-                data={
-                    "model": "whisper-1",
-                    "response_format": "verbose_json",
-                    "timestamp_granularities[]": "segment",
-                    "language": source_lang if source_lang != "auto" else "",
-                },
-                timeout=300,
-            )
+    """Транскрибировать аудио через OpenAI Transcriptions API (gpt-transcribe -> whisper-1 fallback)."""
+    stt_models = [DEFAULT_OPENAI_STT_MODEL]
+    if FALLBACK_OPENAI_STT_MODEL not in stt_models:
+        stt_models.append(FALLBACK_OPENAI_STT_MODEL)
 
-        if resp.status_code != 200:
-            print(f"[ERROR] Whisper failed: HTTP {resp.status_code} {resp.text[:200]}")
-            return None
+    for stt_model in stt_models:
+        try:
+            data_fields = {
+                "model": stt_model,
+                "response_format": "verbose_json",
+                "timestamp_granularities[]": "segment",
+            }
+            if source_lang and source_lang != "auto":
+                data_fields["language"] = source_lang
 
-        data = resp.json()
-        segments = []
-        for seg in data.get("segments", []):
-            segments.append({
-                "start": float(seg.get("start", 0)),
-                "end": float(seg.get("end", 0)),
-                "text": seg.get("text", "").strip(),
-            })
-        return segments if segments else None
-    except Exception as e:
-        print(f"[ERROR] Whisper exception: {e}")
-        return None
+            with open(file_path, "rb") as f:
+                resp = http_requests.post(
+                    f"{OPENAI_BASE}/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {openai_key}"},
+                    files={"file": (os.path.basename(file_path), f)},
+                    data=data_fields,
+                    timeout=300,
+                )
+
+            if resp.status_code != 200:
+                print(f"[WARN] OpenAI STT ({stt_model}) failed: HTTP {resp.status_code} {resp.text[:250]}")
+                continue
+
+            data = resp.json()
+            segments = []
+            for seg in data.get("segments", []):
+                segments.append({
+                    "start": float(seg.get("start", 0)),
+                    "end": float(seg.get("end", 0)),
+                    "text": seg.get("text", "").strip(),
+                })
+            if segments:
+                return segments
+            print(f"[WARN] OpenAI STT ({stt_model}) returned no segments, trying fallback if available.")
+        except Exception as e:
+            print(f"[WARN] OpenAI STT ({stt_model}) exception: {e}")
+
+    return None
 
 
-def _translate_segments_chatgpt(segments, openai_key, src_lang_name, lang_code, lang_name, translation_mode="simple"):
+def _translate_segments_chatgpt(segments, openai_key, src_lang_name, lang_code, lang_name, translation_mode="simple", openai_model=None):
     """Переводит список сегментов через ChatGPT."""
-    system_prompt = "You are a professional translator. Always respond with valid JSON array only."
+    system_prompt = "You are a professional translator. Always respond with valid JSON object only."
     if translation_mode == "logiclike":
-        system_prompt = LOGICLIKE_GUIDE + f"\nTranslate specifically to {lang_name}. Always respond with valid JSON array only."
+        system_prompt = LOGICLIKE_GUIDE + f"\nTranslate specifically to {lang_name}. Always respond with valid JSON object only."
 
     seg_texts = [s["text"] for s in segments]
     numbered = "\n".join([f"{i+1}. {t}" for i, t in enumerate(seg_texts)])
 
     prompt = (
         f"Translate each numbered line from {src_lang_name} to {lang_name}.\n"
-        f"Return ONLY a JSON array of translated strings (same order, same count).\n"
+        f'Return ONLY a valid JSON object with a single key "translations" containing an array of translated strings (same order, exact length {len(segments)}).\n'
         f"Do not include numbers or explanations.\n\n"
         f"{numbered}"
     )
 
+    content = _call_openai_chat(
+        openai_key,
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        model=openai_model,
+        json_mode=True,
+        temperature=0.3,
+        timeout=120,
+    )
+    if not content:
+        return None
+
     try:
-        resp = http_requests.post(
-            f"{OPENAI_BASE}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {openai_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": "gpt-4o-mini",
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.3,
-            },
-            timeout=120,
-        )
+        parsed = json.loads(content)
+        if isinstance(parsed, dict):
+            translations = parsed.get("translations")
+        elif isinstance(parsed, list):
+            translations = parsed
+        else:
+            translations = None
 
-        if resp.status_code != 200:
-            return None
-
-        content = resp.json()["choices"][0]["message"]["content"].strip()
-        if content.startswith("```"):
-            content = content.split("\n", 1)[1] if "\n" in content else content[3:]
-            if content.endswith("```"):
-                content = content[:-3]
-            content = content.strip()
-
-        translations = json.loads(content)
         if not isinstance(translations, list) or len(translations) != len(segments):
             return None
 
@@ -2022,8 +2150,6 @@ def _translate_segments_chatgpt(segments, openai_key, src_lang_name, lang_code, 
 
 def _concatenate_mp3_segments(lang_dir, count, output_path):
     """Конкатенация MP3-сегментов в один файл через ffmpeg."""
-    import subprocess
-    
     # Сначала проверяем, есть ли сегменты
     segments = []
     for i in range(count):
@@ -2038,7 +2164,6 @@ def _concatenate_mp3_segments(lang_dir, count, output_path):
     # Если сегмент всего один, просто копируем его
     if len(segments) == 1:
         try:
-            import shutil
             shutil.copy2(segments[0], output_path)
             return
         except Exception as e:
@@ -2050,19 +2175,13 @@ def _concatenate_mp3_segments(lang_dir, count, output_path):
     try:
         with open(list_path, "w", encoding="utf-8") as f:
             for seg in segments:
-                # В файле списка пути должны содержать прямые слэши или экранирование,
-                # и лучше использовать абсолютный путь или имя файла, если ffmpeg запущен в той же папке
-                # ffmpeg concat требует экранирования одиночных кавычек
                 safe_path = seg.replace("'", "'\\''")
                 f.write(f"file '{safe_path}'\n")
     except Exception as e:
         print(f"[ERROR] Writing concat list: {e}")
         return
 
-    # Находим путь к ffmpeg
-    ffmpeg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg.exe")
-    if not os.path.exists(ffmpeg_path):
-        ffmpeg_path = "ffmpeg"  # Fallback to PATH if not local
+    ffmpeg_path = _find_ffmpeg()
 
     # Перекодируем в один чистый MP3 файл. Это гарантирует создание правильного единого MPEG-заголовка,
     # который Adobe After Effects, Audition и Premiere Pro прочитают без ошибок в длительности!
@@ -2111,15 +2230,6 @@ def _concatenate_mp3_segments(lang_dir, count, output_path):
                 os.remove(list_path)
             except Exception as e:
                 print(f"[WARN] Failed to delete temporary list file: {e}")
-
-def _fmt_srt_time(seconds):
-    """Форматирует секунды в SRT-формат: HH:MM:SS,mmm"""
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int((seconds % 1) * 1000)
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
-
 
 def _parse_alignment_to_words(alignment):
     """
@@ -2207,70 +2317,148 @@ def _build_dynamic_srt_from_words(words, max_words=0):
     return "\n".join(lines)
 
 
-def _build_hybrid_srt(segments, output_path, max_words_per_sub=0):
-    """Генерирует SRT-файл из переведённых сегментов с возможностью динамического разбиения."""
-    if max_words_per_sub > 0:
+def _split_segments_to_dynamic_srt(segments, max_words=0):
+    """Генерирует SRT из сегментов [{start, end, text}], опционально разбивая по max_words с весами по длине слов."""
+    if not segments:
+        return ""
+
+    if max_words > 0:
         all_words = []
         for seg in segments:
-            text = seg.get("text", "").strip()
+            text = (seg.get("text") or "").strip()
             if not text:
                 continue
             words_in_seg = text.split()
-            n = len(words_in_seg)
-            if n == 0:
+            if not words_in_seg:
                 continue
-            
-            start = seg["start"]
-            end = seg["end"]
-            duration = end - start
-            word_dur = duration / n
-            
-            for j, word_text in enumerate(words_in_seg):
+
+            start = float(seg.get("start", 0.0))
+            end = float(seg.get("end", start))
+            duration = max(0.0, end - start)
+            weights = [max(len(w), 1) for w in words_in_seg]
+            total_weight = sum(weights)
+
+            cursor = start
+            for word_text, weight in zip(words_in_seg, weights):
+                word_dur = duration * (weight / total_weight) if total_weight > 0 else 0.0
                 all_words.append({
                     "text": word_text,
-                    "start": start + j * word_dur,
-                    "end": start + (j + 1) * word_dur
+                    "start": cursor,
+                    "end": cursor + word_dur,
                 })
-        
-        srt_content = _build_dynamic_srt_from_words(all_words, max_words_per_sub)
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write(srt_content)
-    else:
-        lines = []
-        for idx, seg in enumerate(segments, start=1):
-            lines.append(str(idx))
-            lines.append(f"{_fmt_srt_time(seg['start'])} --> {_fmt_srt_time(seg['end'])}")
-            lines.append(seg["text"])
-            lines.append("")
+                cursor += word_dur
 
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+        return _build_dynamic_srt_from_words(all_words, max_words)
+
+    lines = []
+    idx = 1
+    for seg in segments:
+        text = (seg.get("text") or "").strip()
+        if not text:
+            continue
+        lines.append(str(idx))
+        lines.append(f"{_fmt_srt_time(float(seg.get('start', 0.0)))} --> {_fmt_srt_time(float(seg.get('end', 0.0)))}")
+        lines.append(text)
+        lines.append("")
+        idx += 1
+    return "\n".join(lines)
+
+
+def _split_srt_text_by_max_words(srt_text, max_words):
+    """Разбивает существующий SRT-текст на более короткие блоки по max_words слов."""
+    if not srt_text or max_words <= 0:
+        return srt_text
+
+    normalized = srt_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return srt_text
+
+    segments = []
+    for raw_block in re.split(r"\n\s*\n", normalized):
+        lines = [line.strip() for line in raw_block.split("\n") if line.strip()]
+        time_idx = -1
+        for i, line in enumerate(lines):
+            if "-->" in line:
+                time_idx = i
+                break
+        if time_idx == -1 or time_idx + 1 >= len(lines):
+            continue
+        parts = lines[time_idx].split("-->")
+        if len(parts) != 2:
+            continue
+        start_sec = _parse_srt_time(parts[0])
+        end_sec = _parse_srt_time(parts[1])
+        text = " ".join(lines[time_idx + 1 :]).strip()
+        if text:
+            segments.append({"start": start_sec, "end": end_sec, "text": text})
+
+    if not segments:
+        return srt_text
+    return _split_segments_to_dynamic_srt(segments, max_words)
+
+
+def _build_hybrid_srt(segments, output_path, max_words_per_sub=0):
+    """Генерирует SRT-файл из переведённых сегментов с возможностью динамического разбиения."""
+    srt_content = _split_segments_to_dynamic_srt(segments, max_words_per_sub)
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(srt_content)
 
 
 
 # ─── Фоновая логика дубляжа ─────────────────────────────────────────────
 
 def _run_dubbing_batch(session_id, file_path, content_type, api_key, source_lang, num_speakers, lang_list, drop_bg_audio, highest_res, max_words_per_sub=0, create_subtitles=True, dubbing_mode="v2", cloning_strength=7.0, disable_voice_cloning=False, use_profanity_filter=False):
-    """Запускает дубляж для всех языков параллельно, затем опрашивает статус."""
+    """Запускает дубляж для всех языков параллельно (единый проект для v2), затем опрашивает статус."""
     headers = {"xi-api-key": api_key}
 
-    # Шаг 1: отправляем все запросы на дубляж параллельно
-    def submit_one(lang):
-        return lang, _submit_dubbing(file_path, content_type, headers, source_lang, num_speakers, lang, drop_bg_audio, highest_res, dubbing_mode, cloning_strength, disable_voice_cloning, use_profanity_filter)
+    # Шаг 1: отправляем запросы на дубляж
+    if dubbing_mode == "v2":
+        project_id = _create_dubbing_v2_project(
+            file_path, content_type, headers, source_lang,
+            cloning_strength=cloning_strength,
+            disable_voice_cloning=disable_voice_cloning,
+            use_profanity_filter=use_profanity_filter,
+        )
+        if project_id:
+            print(f"[INFO] Single Dubbing v2 Project created for batch ({len(lang_list)} langs): {project_id}")
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = [pool.submit(submit_one, lang) for lang in lang_list]
-        for future in as_completed(futures):
-            lang, result = future.result()
-            with tasks_lock:
-                if result.get("error"):
-                    dubbing_tasks[session_id][lang]["status"] = "failed"
-                    dubbing_tasks[session_id][lang]["error"] = result["error"]
-                else:
-                    dubbing_tasks[session_id][lang]["dubbing_id"] = result["dubbing_id"]
-                    dubbing_tasks[session_id][lang]["language_id"] = result.get("language_id")
-                    dubbing_tasks[session_id][lang]["is_v2_project"] = result.get("is_v2_project", False)
-                    dubbing_tasks[session_id][lang]["status"] = "processing"
+            def add_lang(lang):
+                return lang, _add_dubbing_v2_language(project_id, lang, headers)
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futures = [pool.submit(add_lang, lang) for lang in lang_list]
+                for future in as_completed(futures):
+                    lang, result = future.result()
+                    with tasks_lock:
+                        if result.get("error"):
+                            dubbing_tasks[session_id][lang]["status"] = "failed"
+                            dubbing_tasks[session_id][lang]["error"] = result["error"]
+                        else:
+                            dubbing_tasks[session_id][lang]["dubbing_id"] = result["dubbing_id"]
+                            dubbing_tasks[session_id][lang]["language_id"] = result.get("language_id")
+                            dubbing_tasks[session_id][lang]["is_v2_project"] = True
+                            dubbing_tasks[session_id][lang]["status"] = "processing"
+        else:
+            print("[WARN] Dubbing v2 Project creation failed, falling back to legacy v1 per language.")
+            dubbing_mode = "v1"
+
+    if dubbing_mode != "v2":
+        def submit_one(lang):
+            return lang, _submit_dubbing(file_path, content_type, headers, source_lang, num_speakers, lang, drop_bg_audio, highest_res, "v1", cloning_strength, disable_voice_cloning, use_profanity_filter)
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures = [pool.submit(submit_one, lang) for lang in lang_list]
+            for future in as_completed(futures):
+                lang, result = future.result()
+                with tasks_lock:
+                    if result.get("error"):
+                        dubbing_tasks[session_id][lang]["status"] = "failed"
+                        dubbing_tasks[session_id][lang]["error"] = result["error"]
+                    else:
+                        dubbing_tasks[session_id][lang]["dubbing_id"] = result["dubbing_id"]
+                        dubbing_tasks[session_id][lang]["language_id"] = result.get("language_id")
+                        dubbing_tasks[session_id][lang]["is_v2_project"] = result.get("is_v2_project", False)
+                        dubbing_tasks[session_id][lang]["status"] = "processing"
 
     # Шаг 2: опрашиваем статусы до завершения всех
     pending = set()
@@ -2330,9 +2518,9 @@ def _run_dubbing_batch(session_id, file_path, content_type, api_key, source_lang
         pending -= done
 
 
-def _submit_dubbing_v2_project(file_path, content_type, headers, source_lang, target_lang, cloning_strength=7.0, disable_voice_cloning=False, use_profanity_filter=False):
+def _create_dubbing_v2_project(file_path, content_type, headers, source_lang, cloning_strength=7.0, disable_voice_cloning=False, use_profanity_filter=False):
     """Создать проект дубляжа через Dubbing v2 Projects API (POST /v1/dubbing/project).
-    Документация: https://elevenlabs.io/docs/api-reference/dubbing/create-project
+    Не передаём num_speakers (модель v2 определяет спикеров автоматически и может отклонять этот параметр).
     """
     create_project_url = f"{ELEVENLABS_BASE}/dubbing/project"
     for attempt in range(MAX_RETRIES):
@@ -2341,9 +2529,8 @@ def _submit_dubbing_v2_project(file_path, content_type, headers, source_lang, ta
                 files = {
                     "file": (os.path.basename(file_path), f, content_type),
                 }
-                # НЕ передаём target_languages — API его игнорирует (language_ids возвращается пустым)
                 project_data = {
-                    "name": f"Dubbing_v2_{target_lang}_{os.path.basename(file_path)}",
+                    "name": f"Dubbing_v2_{os.path.basename(file_path)}",
                     "model_id": "dubbing_v2",
                     "cloning_strength": str(cloning_strength),
                 }
@@ -2362,26 +2549,13 @@ def _submit_dubbing_v2_project(file_path, content_type, headers, source_lang, ta
             if resp.status_code in (200, 201):
                 body = resp.json()
                 project_id = body.get("project_id")
-                language_ids = body.get("language_ids", [])
-                language_id = language_ids[0] if language_ids else None
-
-                print(f"[INFO] Dubbing v2 Project created: {project_id}, language_ids: {language_ids}")
-
-                # Всегда добавляем язык через /language (подтверждено: возвращает 201)
-                if not language_id:
-                    add_lang_url = f"{ELEVENLABS_BASE}/dubbing/project/{project_id}/language"
-                    lang_payload = {"target_language": target_lang}
-                    print(f"[DEBUG] Adding language: POST {add_lang_url} {lang_payload}")
-                    resp_lang = http_requests.post(add_lang_url, headers=headers, json=lang_payload, timeout=60)
-                    print(f"[DEBUG] Add language response {resp_lang.status_code}: {resp_lang.text[:500]}")
-                    if resp_lang.status_code in (200, 201):
-                        lang_body = resp_lang.json()
-                        language_id = lang_body.get("language_id") or lang_body.get("id")
-                        print(f"[INFO] Language added: language_id={language_id}")
-
-                return {"dubbing_id": project_id, "language_id": language_id, "is_v2_project": True}
+                print(f"[INFO] Dubbing v2 Project created: {project_id}")
+                return project_id
             elif resp.status_code == 429:
                 time.sleep(min(60, 10 * (attempt + 1)))
+                continue
+            elif resp.status_code >= 500:
+                time.sleep(min(30, 5 * (attempt + 1)))
                 continue
             else:
                 print(f"[WARN] Dubbing v2 Projects API failed HTTP {resp.status_code}: {resp.text[:300]}")
@@ -2394,6 +2568,52 @@ def _submit_dubbing_v2_project(file_path, content_type, headers, source_lang, ta
             break
 
     return None
+
+
+def _add_dubbing_v2_language(project_id, target_lang, headers):
+    """Добавить целевой язык в существующий Dubbing v2 Project."""
+    add_lang_url = f"{ELEVENLABS_BASE}/dubbing/project/{project_id}/language"
+    lang_payload = {"target_language": target_lang}
+    for attempt in range(MAX_RETRIES):
+        try:
+            print(f"[DEBUG] Adding language {target_lang}: POST {add_lang_url}")
+            resp_lang = http_requests.post(add_lang_url, headers=headers, json=lang_payload, timeout=60)
+            print(f"[DEBUG] Add language response {resp_lang.status_code}: {resp_lang.text[:500]}")
+            if resp_lang.status_code in (200, 201):
+                lang_body = resp_lang.json()
+                language_id = lang_body.get("language_id") or lang_body.get("id")
+                print(f"[INFO] Language {target_lang} added: language_id={language_id}")
+                return {"dubbing_id": project_id, "language_id": language_id, "is_v2_project": True}
+            elif resp_lang.status_code == 429:
+                time.sleep(min(60, 10 * (attempt + 1)))
+                continue
+            elif resp_lang.status_code >= 500:
+                time.sleep(min(30, 5 * (attempt + 1)))
+                continue
+            else:
+                return {"error": f"HTTP {resp_lang.status_code}: {resp_lang.text[:200]}"}
+        except Exception as e:
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(5)
+                continue
+            return {"error": str(e)}
+    return {"error": f"Не удалось добавить язык {target_lang}"}
+
+
+def _submit_dubbing_v2_project(file_path, content_type, headers, source_lang, target_lang, cloning_strength=7.0, disable_voice_cloning=False, use_profanity_filter=False):
+    """Создать проект Dubbing v2 для одного языка (обёртка для обратной совместимости)."""
+    project_id = _create_dubbing_v2_project(
+        file_path, content_type, headers, source_lang,
+        cloning_strength=cloning_strength,
+        disable_voice_cloning=disable_voice_cloning,
+        use_profanity_filter=use_profanity_filter,
+    )
+    if not project_id:
+        return None
+    res = _add_dubbing_v2_language(project_id, target_lang, headers)
+    if res.get("error"):
+        return None
+    return res
 
 
 def _submit_dubbing(file_path, content_type, headers, source_lang, num_speakers, target_lang, drop_bg_audio, highest_res, dubbing_mode="v2", cloning_strength=7.0, disable_voice_cloning=False, use_profanity_filter=False):
@@ -2569,11 +2789,8 @@ def _download_dubbed_audio(dubbing_id, lang, headers, output_dir, language_id=No
                             # Автоматически конвертируем FLAC в MP3 для совместимости со всеми редакторами и плеерами
                             if ext == ".flac":
                                 mp3_path = os.path.join(output_dir, f"dubbed_{lang}.mp3")
-                                ffmpeg_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg.exe")
-                                if not os.path.exists(ffmpeg_bin):
-                                    ffmpeg_bin = "ffmpeg"
+                                ffmpeg_bin = _find_ffmpeg()
                                 try:
-                                    import subprocess
                                     subprocess.run([ffmpeg_bin, "-y", "-i", out_path, "-q:a", "0", mp3_path], capture_output=True, timeout=30)
                                     if os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 100:
                                         print(f"[FFMPEG] Converted FLAC to MP3 for {lang} -> {mp3_path}")
@@ -2625,7 +2842,7 @@ def _download_dubbed_audio(dubbing_id, lang, headers, output_dir, language_id=No
 
 
 def _download_dubbed_transcript(dubbing_id, lang, headers, output_dir, max_words_per_sub=0, language_id=None, is_v2_project=False):
-    """Скачать субтитры SRT для Dubbing v2 и v1."""
+    """Скачать субтитры SRT для Dubbing v2 и v1 с поддержкой динамической разбивки (max_words_per_sub)."""
     out_path = os.path.join(output_dir, f"subs_{lang}.srt")
 
     # 1. Dubbing v2 Project Transcript (через /language/)
@@ -2637,34 +2854,71 @@ def _download_dubbed_transcript(dubbing_id, lang, headers, output_dir, max_words
             if resp.status_code == 200 and len(resp.content) > 10:
                 try:
                     data = resp.json()
-                    segments = data.get("segments", [])
-                    srt_content = ""
-                    for i, seg in enumerate(segments, 1):
-                        start_time = _fmt_srt_time(seg.get("start_s", 0))
-                        end_time = _fmt_srt_time(seg.get("end_s", 0))
-                        text = seg.get("translation") or seg.get("text") or seg.get("source_text", "")
-                        srt_content += f"{i}\n{start_time} --> {end_time}\n{text}\n\n"
-                    
+                    srt_content = None
+                    if max_words_per_sub and max_words_per_sub > 0:
+                        srt_content = _build_dynamic_srt(data, max_words_per_sub)
+                        if not srt_content:
+                            segs = []
+                            for seg in data.get("segments", []):
+                                text = (seg.get("translation") or seg.get("text") or seg.get("source_text") or "").strip()
+                                if text:
+                                    segs.append({
+                                        "start": float(seg.get("start_s", seg.get("start", 0))),
+                                        "end": float(seg.get("end_s", seg.get("end", 0))),
+                                        "text": text,
+                                    })
+                            srt_content = _split_segments_to_dynamic_srt(segs, max_words_per_sub)
+                    else:
+                        segments = data.get("segments", [])
+                        srt_lines = []
+                        for i, seg in enumerate(segments, 1):
+                            start_time = _fmt_srt_time(seg.get("start_s", seg.get("start", 0)))
+                            end_time = _fmt_srt_time(seg.get("end_s", seg.get("end", 0)))
+                            text = (seg.get("translation") or seg.get("text") or seg.get("source_text") or "").strip()
+                            if text:
+                                srt_lines.append(f"{i}\n{start_time} --> {end_time}\n{text}\n")
+                        srt_content = "\n".join(srt_lines)
+
+                    if srt_content:
+                        with open(out_path, "w", encoding="utf-8") as f:
+                            f.write(srt_content)
+                        print(f"[SUCCESS] v2 SRT saved for {lang} (max_words={max_words_per_sub})")
+                        return True
+                except ValueError:
+                    srt_text = resp.text
+                    if max_words_per_sub and max_words_per_sub > 0:
+                        srt_text = _split_srt_text_by_max_words(srt_text, max_words_per_sub)
                     with open(out_path, "w", encoding="utf-8") as f:
-                        f.write(srt_content)
-                    print(f"[SUCCESS] v2 SRT saved for {lang} (parsed from JSON)")
-                    return True
-                except:
-                    # Если вдруг это уже SRT
-                    with open(out_path, "wb") as f:
-                        f.write(resp.content)
+                        f.write(srt_text)
                     print(f"[SUCCESS] Downloaded v2 SRT transcript for {lang}")
                     return True
         except Exception as e:
             print(f"[WARN] v2 transcript download failed: {e}")
 
-    # 2. Legacy endpoint
+    # 2. Legacy endpoint (v1 или fallback)
     url = f"{ELEVENLABS_BASE}/dubbing/{dubbing_id}/transcript/{lang}"
     try:
+        if max_words_per_sub and max_words_per_sub > 0:
+            try:
+                resp_json = http_requests.get(url, headers=headers, timeout=30, params={"format_type": "json"})
+                if resp_json.status_code == 200 and len(resp_json.content) > 10:
+                    srt_content = _build_dynamic_srt(resp_json.json(), max_words_per_sub)
+                    if srt_content:
+                        with open(out_path, "w", encoding="utf-8") as f:
+                            f.write(srt_content)
+                        return True
+            except Exception as e:
+                print(f"[WARN] Legacy JSON transcript fallback to SRT: {e}")
+
         resp = http_requests.get(url, headers=headers, timeout=30, params={"format_type": "srt"})
         if resp.status_code == 200 and len(resp.content) > 10:
-            with open(out_path, "wb") as f:
-                f.write(resp.content)
+            if max_words_per_sub and max_words_per_sub > 0:
+                srt_text = _split_srt_text_by_max_words(resp.text, max_words_per_sub)
+                with open(out_path, "w", encoding="utf-8") as f:
+                    f.write(srt_text)
+            else:
+                with open(out_path, "wb") as f:
+                    f.write(resp.content)
             return True
     except Exception:
         pass
@@ -2726,11 +2980,11 @@ def _build_dynamic_srt(data, max_words):
 
 
 def _fmt_srt_time(seconds):
-    """Форматировать секунды в SRT-таймкод: HH:MM:SS,mmm"""
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int(round((seconds - int(seconds)) * 1000))
+    """Форматировать секунды в SRT-таймкод: HH:MM:SS,mmm (без переполнения 1000мс)."""
+    total_ms = max(0, int(round(float(seconds) * 1000)))
+    h, rem = divmod(total_ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
@@ -2743,7 +2997,6 @@ def open_browser(app_port=5000):
 
 
 if __name__ == "__main__":
-    import sys
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
@@ -2755,8 +3008,9 @@ if __name__ == "__main__":
         except ValueError:
             pass
 
+    host = os.environ.get("HOST", "127.0.0.1")
     threading.Thread(target=open_browser, args=(port,), daemon=True).start()
 
-    print(f"\n[*] ElevenLabs Dubbing App started on port {port}!")
+    print(f"\n[*] ElevenLabs Dubbing App started on http://{host}:{port}!")
     print(f"[*] Open in browser: http://localhost:{port}\n")
-    app.run(host="0.0.0.0", port=port, debug=False)
+    app.run(host=host, port=port, debug=False)

@@ -8,16 +8,22 @@ zip_path = os.path.join(base_dir, "dist", "ElevenLabsDubbing_Portable_v3.5_Unive
 
 print(f"[*] Packaging portable distribution from {dist_dir}...")
 
-# Ensure dist directories exist
+# Ensure dist directories exist and clean stale user uploads/outputs
 os.makedirs(dist_dir, exist_ok=True)
-os.makedirs(os.path.join(dist_dir, "uploads"), exist_ok=True)
-os.makedirs(os.path.join(dist_dir, "output"), exist_ok=True)
+for clean_sub in ("uploads", "output"):
+    sub_path = os.path.join(dist_dir, clean_sub)
+    if os.path.exists(sub_path):
+        shutil.rmtree(sub_path, ignore_errors=True)
+    os.makedirs(sub_path, exist_ok=True)
 
 # Copy updated app files
 shutil.copy2(os.path.join(base_dir, "app.py"), os.path.join(dist_dir, "app.py"))
 shutil.copy2(os.path.join(base_dir, "README.md"), os.path.join(dist_dir, "README.md"))
 shutil.copy2(os.path.join(base_dir, "requirements.txt"), os.path.join(dist_dir, "requirements.txt"))
 shutil.copy2(os.path.join(base_dir, "start_mac.sh"), os.path.join(dist_dir, "start_mac.sh"))
+start_bat_src = os.path.join(base_dir, "start.bat")
+if os.path.exists(start_bat_src):
+    shutil.copy2(start_bat_src, os.path.join(dist_dir, "start.bat"))
 
 # Copy launcher bat
 bat_content = """@echo off
