@@ -379,18 +379,15 @@ def get_models():
 
 @app.route("/api/validate-key", methods=["POST"])
 def validate_key():
-    """Проверка валидности API-ключа ElevenLabs."""
+    """Проверка валидности API-ключа ElevenLabs (включая Restricted-ключи без user_read)."""
     data = request.get_json() or {}
     api_key = data.get("api_key", "").strip()
     if not api_key:
         return jsonify({"valid": False, "error": "API-ключ не указан"}), 400
 
     try:
-        resp = http_requests.get(
-            f"{ELEVENLABS_BASE}/user",
-            headers={"xi-api-key": api_key},
-            timeout=10,
-        )
+        headers = {"xi-api-key": api_key}
+        resp = http_requests.get(f"{ELEVENLABS_BASE}/user", headers=headers, timeout=10)
         if resp.status_code == 200:
             user_data = resp.json()
             subscription = user_data.get("subscription", {})
@@ -401,34 +398,55 @@ def validate_key():
                 "character_limit": subscription.get("character_limit", 0),
                 "models": _fetch_elevenlabs_models(api_key),
             })
-        
-        # Если /v1/user вернул ошибку, проверяем /v1/models (на случай restricted permissions)
-        models_resp = http_requests.get(
-            f"{ELEVENLABS_BASE}/models",
-            headers={"xi-api-key": api_key},
-            timeout=10,
-        )
-        if models_resp.status_code == 200:
-            return jsonify({
-                "valid": True,
-                "tier": "active",
-                "character_count": 0,
-                "character_limit": 0,
-                "models": _fetch_elevenlabs_models(api_key),
-            })
 
+        detail_status = ""
         err_msg = f"HTTP {resp.status_code}"
         try:
             err_json = resp.json()
-            if isinstance(err_json.get("detail"), dict):
-                err_msg = err_json["detail"].get("message") or err_json["detail"].get("status") or str(err_json["detail"])
-            elif isinstance(err_json.get("detail"), str):
-                err_msg = err_json["detail"]
+            detail = err_json.get("detail")
+            if isinstance(detail, dict):
+                detail_status = str(detail.get("status") or "")
+                err_msg = detail.get("message") or detail_status or str(detail)
+            elif isinstance(detail, str):
+                err_msg = detail
             elif "message" in err_json:
                 err_msg = err_json["message"]
         except Exception:
             if resp.text:
                 err_msg = resp.text[:100]
+
+        is_missing_perm = (
+            detail_status.lower() == "missing_permissions"
+            or "missing the permission" in err_msg.lower()
+        )
+
+        # Fallback для restricted-ключей без права user_read: проверяем /v1/models или /v1/voices
+        for probe_url, fetch_models in (
+            (f"{ELEVENLABS_BASE}/models", True),
+            (f"{ELEVENLABS_BASE}/voices", False),
+        ):
+            try:
+                probe_resp = http_requests.get(probe_url, headers=headers, timeout=10)
+                if probe_resp.status_code == 200:
+                    return jsonify({
+                        "valid": True,
+                        "tier": "Restricted (активен)",
+                        "character_count": 0,
+                        "character_limit": 0,
+                        "models": _fetch_elevenlabs_models(api_key) if fetch_models else DEFAULT_MODELS,
+                    })
+            except Exception:
+                pass
+
+        # ElevenLabs возвращает invalid_api_key для неверного ключа и missing_permissions только для подлинного restricted-ключа
+        if resp.status_code in (401, 403) and is_missing_perm:
+            return jsonify({
+                "valid": True,
+                "tier": "Restricted (без user_read)",
+                "character_count": 0,
+                "character_limit": 0,
+                "models": DEFAULT_MODELS,
+            })
 
         return jsonify({"valid": False, "error": f"Ошибка ElevenLabs ({err_msg})"}), 401
     except Exception as e:

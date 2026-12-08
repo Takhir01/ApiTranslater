@@ -836,7 +836,11 @@ window.openOutputFolder = async function(sessionId) {
                 domApiTier.textContent = data.tier || "—";
                 const used = data.character_count || 0;
                 const limit = data.character_limit || 0;
-                domApiChars.textContent = `${used.toLocaleString()} / ${limit.toLocaleString()}`;
+                if (limit === 0 && (data.tier || "").toLowerCase().includes("restricted")) {
+                    domApiChars.textContent = "Скрыто (нет права user_read)";
+                } else {
+                    domApiChars.textContent = `${used.toLocaleString()} / ${limit.toLocaleString()}`;
+                }
                 if (data.models && Array.isArray(data.models)) {
                     updateModelsUI(data.models);
                 }
