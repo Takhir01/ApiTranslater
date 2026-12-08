@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+dist/
+uploads/
+output/
+gemeniUltra/
+*.zip
+*.rar
+ffmpeg.exe
+.env
+*.log
+.DS_Store
+Thumbs.db

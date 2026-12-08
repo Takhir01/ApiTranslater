@@ -1,0 +1,2775 @@
+/**
+ * ElevenLabs Dubbing App — Client Logic
+ */
+
+// Global helper to open output folder in Windows Explorer
+window.openOutputFolder = async function(sessionId) {
+    try {
+        const url = sessionId ? `/api/open-folder/${encodeURIComponent(sessionId)}` : `/api/open-folder`;
+        await fetch(url, { method: "POST" });
+    } catch (err) {
+        console.error("Ошибка открытия папки outputs:", err);
+    }
+};
+
+(function () {
+    "use strict";
+
+    // ─── State ──────────────────────────────────────────────────
+    let languages = {};
+    let selectedLangs = new Set();
+    let uploadedFile = null;
+    let apiKeyValid = false;
+    let currentSessionId = null;
+    let pollTimer = null;
+    let activePreviewAudio = null;
+    let activePreviewButton = null;
+
+    // ─── DOM refs ───────────────────────────────────────────────
+    const $ = (sel) => document.querySelector(sel);
+    const $$ = (sel) => document.querySelectorAll(sel);
+
+    const domApiKey = $("#api-key-input");
+    const domBtnValidate = $("#btn-validate-key");
+    const domToggleVis = $("#toggle-key-visibility");
+    const domApiStatus = $("#api-status");
+    const domApiInfo = $("#api-info");
+    const domApiTier = $("#api-tier");
+    const domApiChars = $("#api-chars");
+
+    const domUploadZone = $("#upload-zone");
+    const domFileInput = $("#file-input");
+    const domFileInfo = $("#file-info");
+    const domFileName = $("#file-name");
+    const domFileSize = $("#file-size");
+    const domBtnRemoveFile = $("#btn-remove-file");
+
+    const domSourceLang = $("#source-lang");
+    const domNumSpeakers = $("#num-speakers");
+
+    const domLangsGrid = $("#langs-grid");
+    const domSelectedCount = $("#selected-count");
+
+    const domSummaryFile = $("#summary-file");
+    const domSummaryLangs = $("#summary-langs");
+    const domBtnLaunch = $("#btn-launch");
+
+    const domStepFile = $("#step-file");
+    const domStepLangs = $("#step-langs");
+    const domStepLaunch = $("#step-launch");
+    const domStepProgress = $("#step-progress");
+
+    const domProgressBar = $("#progress-bar");
+    const domProgressText = $("#progress-text");
+    const domProgressGrid = $("#progress-grid");
+    const domProgressSubtitle = $("#progress-subtitle");
+
+    const domMaxWordsSlider = $("#max-words-per-sub");
+    const domWordsLabel = $("#words-per-sub-label");
+    const domSubPreview = $("#subtitle-preview");
+    const domSubPreviewText = $("#subtitle-preview-text");
+
+    const domTTSMaxWordsSlider = $("#tts-max-words-per-sub");
+    const domTTSWordsLabel = $("#tts-words-per-sub-label");
+    const domTTSSubPreview = $("#tts-subtitle-preview");
+    const domTTSSubPreviewText = $("#tts-subtitle-preview-text");
+
+    const domHybridMaxWordsSlider = $("#hybrid-max-words-per-sub");
+    const domHybridWordsLabel = $("#hybrid-words-per-sub-label");
+    const domHybridSubPreview = $("#hybrid-subtitle-preview");
+    const domHybridSubPreviewText = $("#hybrid-subtitle-preview-text");
+
+    // ─── Init ───────────────────────────────────────────────────
+    fetchLanguages();
+    setupEventListeners();
+
+    const savedKey = localStorage.getItem("elevenlabs_api_key");
+    if (savedKey) {
+        domApiKey.value = savedKey;
+        // Автоматически проверяем сохраненный ключ
+        validateApiKey();
+    }
+
+    function setupEventListeners() {
+        // API Key
+        domBtnValidate.addEventListener("click", validateApiKey);
+        domApiKey.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") validateApiKey();
+        });
+        domToggleVis.addEventListener("click", () => {
+            const isPassword = domApiKey.type === "password";
+            domApiKey.type = isPassword ? "text" : "password";
+            domToggleVis.textContent = isPassword ? "🙈" : "👁️";
+        });
+
+        // File upload
+        domUploadZone.addEventListener("click", () => domFileInput.click());
+        domFileInput.addEventListener("change", handleFileSelect);
+        domUploadZone.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            domUploadZone.classList.add("drag-over");
+        });
+        domUploadZone.addEventListener("dragleave", () => {
+            domUploadZone.classList.remove("drag-over");
+        });
+        domUploadZone.addEventListener("drop", (e) => {
+            e.preventDefault();
+            domUploadZone.classList.remove("drag-over");
+            if (e.dataTransfer.files.length > 0) {
+                setFile(e.dataTransfer.files[0]);
+            }
+        });
+        domBtnRemoveFile.addEventListener("click", removeFile);
+
+        // Presets
+        $$(".btn-preset").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const countAttr = btn.dataset.count;
+                applyPreset(countAttr === "all" ? 999 : parseInt(countAttr));
+            });
+        });
+
+        // Launch
+        domBtnLaunch.addEventListener("click", launchDubbing);
+
+        // Dubbing v2 Cloning Strength slider
+        const cloningSlider = $("#cloning-strength");
+        const cloningVal = $("#cloning-strength-val");
+        if (cloningSlider && cloningVal) {
+            cloningSlider.addEventListener("input", () => {
+                cloningVal.textContent = parseFloat(cloningSlider.value).toFixed(1);
+            });
+        }
+
+        // Dubbing version toggle controls
+        const dubbingVersionSel = $("#dubbing-version-select");
+        const cloningStrengthRow = $("#dubbing-cloning-strength-row");
+        if (dubbingVersionSel && cloningStrengthRow) {
+            dubbingVersionSel.addEventListener("change", () => {
+                const isV2 = dubbingVersionSel.value === "v2";
+                cloningStrengthRow.style.display = isV2 ? "flex" : "none";
+            });
+        }
+
+        // Subtitle segmentation slider
+        if (domMaxWordsSlider) {
+            domMaxWordsSlider.addEventListener("input", updateSubtitlePreview);
+            updateSubtitlePreview(); // initial state
+        }
+
+        // TTS Subtitle segmentation slider
+        if (domTTSMaxWordsSlider) {
+            domTTSMaxWordsSlider.addEventListener("input", updateTTSSubtitlePreview);
+            updateTTSSubtitlePreview(); // initial state
+        }
+
+        // Hybrid Subtitle segmentation slider
+        if (domHybridMaxWordsSlider) {
+            domHybridMaxWordsSlider.addEventListener("input", updateHybridSubtitlePreview);
+            updateHybridSubtitlePreview(); // initial state
+        }
+
+        // Voice filter events
+        const ttsGenFilter = $("#tts-gender-filter");
+        if (ttsGenFilter) {
+            ttsGenFilter.addEventListener("change", () => populateFilteredVoices("tts"));
+        }
+        const ttsAgeFilter = $("#tts-age-filter");
+        if (ttsAgeFilter) {
+            ttsAgeFilter.addEventListener("change", () => populateFilteredVoices("tts"));
+        }
+        const btnTtsPreview = $("#btn-tts-voice-preview");
+        if (btnTtsPreview) {
+            btnTtsPreview.addEventListener("click", () => toggleVoicePreview("tts"));
+        }
+        // Dubbing version selector change
+        const dubbingVerSelect = $("#dubbing-version-select");
+        if (dubbingVerSelect) {
+            dubbingVerSelect.addEventListener("change", () => {
+                const isV2 = dubbingVerSelect.value === "v2";
+                const badge = $("#dubbing-badge-tag");
+                const icon = $("#dubbing-banner-icon");
+                const title = $("#dubbing-banner-title");
+                const desc = $("#dubbing-banner-desc");
+                const btnLaunch = $("#btn-launch");
+
+                if (isV2) {
+                    if (badge) { badge.textContent = "Dubbing v2 Alpha"; badge.style.background = "rgba(59,130,246,0.2)"; badge.style.color = "#93c5fd"; }
+                    if (icon) { icon.textContent = "V2"; icon.style.background = "linear-gradient(135deg, #1e3a8a, #3b82f6)"; }
+                    if (title) title.textContent = "Powered by the new Dubbing v2 alpha model";
+                    if (desc) desc.textContent = "Новейшая модель дубляжа: сохраняет живые эмоции, интонацию и актерскую подачу с автоклонированием голоса и синхронизацией.";
+                    if (btnLaunch) btnLaunch.innerHTML = '<span class="btn-launch-icon">🚀</span> Начать дубляж (v2 Pro)';
+                } else {
+                    if (badge) { badge.textContent = "Dubbing v1 Legacy"; badge.style.background = "rgba(245,158,11,0.2)"; badge.style.color = "#fcd34d"; }
+                    if (icon) { icon.textContent = "V1"; icon.style.background = "linear-gradient(135deg, #78350f, #d97706)"; }
+                    if (title) title.textContent = "Dubbing v1 Legacy Standard";
+                    if (desc) desc.textContent = "Классическая модель дубляжа: стандартный перевод и базовая генерация речи.";
+                    if (btnLaunch) btnLaunch.innerHTML = '<span class="btn-launch-icon">🚀</span> Начать дубляж (v1 Standard)';
+                }
+                updateSteps();
+            });
+        }
+
+        const btnTtsAddSpeaker = $("#btn-tts-add-speaker");
+        if (btnTtsAddSpeaker) {
+            btnTtsAddSpeaker.addEventListener("click", () => {
+                renderSpeakerRow("tts", ttsNextSpeakerId++);
+            });
+        }
+
+        // Export folder state load and event bindings
+        const exportFolderInput = $("#export-folder-input");
+        const savedExportFolder = localStorage.getItem("export_folder_path");
+        if (savedExportFolder && exportFolderInput) {
+            exportFolderInput.value = savedExportFolder;
+        }
+
+        if (exportFolderInput) {
+            exportFolderInput.addEventListener("input", () => {
+                localStorage.setItem("export_folder_path", exportFolderInput.value.trim());
+            });
+        }
+
+        // Universal export-on-click delegator for .btn-download buttons
+        document.addEventListener("click", async (e) => {
+            const btn = e.target.closest(".btn-download");
+            if (!btn || btn.classList.contains("btn-folder")) return;
+
+            const exportDir = exportFolderInput ? exportFolderInput.value.trim() : "";
+            if (!exportDir) {
+                // If path is empty, default to browser download
+                return;
+            }
+
+            // Path specified, perform local server copy and rename under language code
+            e.preventDefault();
+
+            const href = btn.getAttribute("href");
+            if (!href) return;
+
+            let sessionType = "dubbing";
+            if (href.includes("/tts/")) {
+                sessionType = "tts";
+            } else if (href.includes("/hybrid/")) {
+                sessionType = "hybrid";
+            }
+
+            // Extract session ID and language code from URL parts
+            const parts = href.split("/").filter(p => p.length > 0);
+            let sessionId = "";
+            let lang = "";
+
+            if (parts.length >= 4) {
+                sessionId = parts[parts.length - 2];
+                lang = parts[parts.length - 1];
+            } else {
+                console.error("Invalid export URL structure:", href);
+                return;
+            }
+
+            // Visual loading state
+            const originalHtml = btn.innerHTML;
+            btn.style.pointerEvents = "none";
+            btn.innerHTML = '<span class="spinner" style="width:12px;height:12px;border-width:1.5px;margin-right:4px;"></span> Экспорт...';
+
+            try {
+                const resp = await fetch("/api/export", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        session_type: sessionType,
+                        session_id: sessionId,
+                        lang: lang,
+                        export_dir: exportDir
+                    })
+                });
+
+                const data = await resp.json();
+                if (data.error) {
+                    alert("Ошибка экспорта: " + data.error);
+                    btn.style.pointerEvents = "auto";
+                    btn.innerHTML = originalHtml;
+                    return;
+                }
+
+                // Success visual state change
+                btn.innerHTML = '✓ Экспортировано';
+                btn.style.background = "rgba(16, 185, 129, 0.2)";
+                btn.style.color = "#10b981";
+                btn.style.borderColor = "#10b981";
+
+                setTimeout(() => {
+                    btn.style.pointerEvents = "auto";
+                    btn.style.background = "";
+                    btn.style.color = "";
+                    btn.style.borderColor = "";
+                    btn.innerHTML = originalHtml;
+                }, 3000);
+
+                showExportToast(data.message);
+
+            } catch (err) {
+                alert("Ошибка соединения: " + err.message);
+                btn.style.pointerEvents = "auto";
+                btn.innerHTML = originalHtml;
+            }
+        });
+    }
+
+    function showExportToast(message) {
+        let toast = document.getElementById("export-toast");
+        if (!toast) {
+            toast = document.createElement("div");
+            toast.id = "export-toast";
+            toast.style = "position: fixed; bottom: 24px; right: 24px; background: rgba(16, 185, 129, 0.95); backdrop-filter: blur(10px); color: #fff; padding: 12px 20px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); box-shadow: 0 10px 25px rgba(0,0,0,0.3); font-size: 0.88rem; font-weight: 500; z-index: 9999; display: flex; align-items: center; gap: 8px; transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s; transform: translateY(100px); opacity: 0;";
+            document.body.appendChild(toast);
+        }
+        toast.innerHTML = `<span style="font-size: 1.1rem;">📂</span> <span>${message}</span>`;
+        toast.style.transform = "translateY(0)";
+        toast.style.opacity = "1";
+
+        setTimeout(() => {
+            toast.style.transform = "translateY(100px)";
+            toast.style.opacity = "0";
+        }, 4000);
+    }
+
+    function updateSubtitlePreview() {
+        const val = parseInt(domMaxWordsSlider.value);
+        if (val === 0) {
+            domWordsLabel.textContent = "Оригинал";
+            domWordsLabel.style.background = "rgba(167,139,250,0.15)";
+            domWordsLabel.style.color = "#a78bfa";
+            domSubPreview.style.display = "none";
+        } else if (val === 1) {
+            domWordsLabel.textContent = "1 слово";
+            domWordsLabel.style.background = "rgba(52,211,153,0.15)";
+            domWordsLabel.style.color = "#34d399";
+            showSubPreviewExample(val);
+        } else if (val <= 4) {
+            domWordsLabel.textContent = val + " слова";
+            domWordsLabel.style.background = "rgba(52,211,153,0.15)";
+            domWordsLabel.style.color = "#34d399";
+            showSubPreviewExample(val);
+        } else {
+            domWordsLabel.textContent = val + " слов";
+            domWordsLabel.style.background = "rgba(251,191,36,0.15)";
+            domWordsLabel.style.color = "#fbbf24";
+            showSubPreviewExample(val);
+        }
+    }
+
+    function showSubPreviewExample(wordsPerSub) {
+        const exampleWords = ["Быстрые", "и", "яркие", "игры", "не", "расслабляют",
+            "мозг.", "Они", "перевозбуждают", "его", "и", "вызывают", "тревогу."];
+        const segments = [];
+        for (let i = 0; i < exampleWords.length; i += wordsPerSub) {
+            segments.push(exampleWords.slice(i, i + wordsPerSub).join(" "));
+        }
+        domSubPreview.style.display = "block";
+        domSubPreviewText.innerHTML = segments.map((seg, idx) =>
+            `<div style="color: rgba(255,255,255,0.8); margin-bottom: 2px;">
+                <span style="color: rgba(167,139,250,0.6);">${idx + 1}.</span> ${seg}
+            </div>`
+        ).join("");
+    }
+
+    function updateTTSSubtitlePreview() {
+        const val = parseInt(domTTSMaxWordsSlider.value);
+        if (val === 0) {
+            domTTSWordsLabel.textContent = "Оригинал";
+            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
+            domTTSWordsLabel.style.color = "#10b981";
+            domTTSSubPreview.style.display = "none";
+        } else if (val === 1) {
+            domTTSWordsLabel.textContent = "1 слово";
+            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
+            domTTSWordsLabel.style.color = "#10b981";
+            showTTSSubPreviewExample(val);
+        } else if (val <= 4) {
+            domTTSWordsLabel.textContent = val + " слова";
+            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
+            domTTSWordsLabel.style.color = "#10b981";
+            showTTSSubPreviewExample(val);
+        } else {
+            domTTSWordsLabel.textContent = val + " слов";
+            domTTSWordsLabel.style.background = "rgba(16,185,129,0.15)";
+            domTTSWordsLabel.style.color = "#10b981";
+            showTTSSubPreviewExample(val);
+        }
+    }
+
+    function showTTSSubPreviewExample(wordsPerSub) {
+        const exampleWords = ["Быстрые", "и", "яркие", "игры", "не", "расслабляют",
+            "мозг.", "Они", "перевозбуждают", "его", "и", "вызывают", "тревогу."];
+        const segments = [];
+        for (let i = 0; i < exampleWords.length; i += wordsPerSub) {
+            segments.push(exampleWords.slice(i, i + wordsPerSub).join(" "));
+        }
+        domTTSSubPreview.style.display = "block";
+        domTTSSubPreviewText.innerHTML = segments.map((seg, idx) =>
+            `<div style="color: rgba(255,255,255,0.8); margin-bottom: 2px;">
+                <span style="color: rgba(16,185,129,0.6);">${idx + 1}.</span> ${seg}
+            </div>`
+        ).join("");
+    }
+
+    function updateHybridSubtitlePreview() {
+        const val = parseInt(domHybridMaxWordsSlider.value);
+        if (val === 0) {
+            domHybridWordsLabel.textContent = "Оригинал";
+            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
+            domHybridWordsLabel.style.color = "#f59e0b";
+            domHybridSubPreview.style.display = "none";
+        } else if (val === 1) {
+            domHybridWordsLabel.textContent = "1 слово";
+            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
+            domHybridWordsLabel.style.color = "#f59e0b";
+            showHybridSubPreviewExample(val);
+        } else if (val <= 4) {
+            domHybridWordsLabel.textContent = val + " слова";
+            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
+            domHybridWordsLabel.style.color = "#f59e0b";
+            showHybridSubPreviewExample(val);
+        } else {
+            domHybridWordsLabel.textContent = val + " слов";
+            domHybridWordsLabel.style.background = "rgba(245,158,11,0.15)";
+            domHybridWordsLabel.style.color = "#f59e0b";
+            showHybridSubPreviewExample(val);
+        }
+    }
+
+    function showHybridSubPreviewExample(wordsPerSub) {
+        const exampleWords = ["Быстрые", "и", "яркие", "игры", "не", "расслабляют",
+            "мозг.", "Они", "перевозбуждают", "его", "и", "вызывают", "тревогу."];
+        const segments = [];
+        for (let i = 0; i < exampleWords.length; i += wordsPerSub) {
+            segments.push(exampleWords.slice(i, i + wordsPerSub).join(" "));
+        }
+        domHybridSubPreview.style.display = "block";
+        domHybridSubPreviewText.innerHTML = segments.map((seg, idx) =>
+            `<div style="color: rgba(255,255,255,0.8); margin-bottom: 2px;">
+                <span style="color: rgba(245,158,11,0.6);">${idx + 1}.</span> ${seg}
+            </div>`
+        ).join("");
+    }
+
+    // ─── Languages ──────────────────────────────────────────────
+    async function fetchLanguages() {
+        try {
+            const resp = await fetch("/api/languages");
+            languages = await resp.json();
+            const totalCount = Object.keys(languages).length;
+            if ($("#total-langs-count")) $("#total-langs-count").textContent = totalCount;
+            if ($("#total-langs-display")) $("#total-langs-display").textContent = totalCount;
+            renderLangsGrid();
+            renderQuickBars(); // Add this
+        } catch (err) {
+            console.error("Failed to fetch languages:", err);
+        }
+    }
+
+    function renderQuickBars() {
+        const dubbingBar = $("#dubbing-quick-bar");
+        const ttsBar = $("#tts-quick-bar");
+        const hybridBar = $("#hybrid-quick-bar");
+        
+        if (dubbingBar) {
+            dubbingBar.innerHTML = "";
+            for (const [code, lang] of Object.entries(languages)) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "btn-quick-pill";
+                btn.innerHTML = `<span class="pill-code">${code.toUpperCase()}</span><span class="pill-name">${lang.name}</span>`;
+                btn.title = `Мгновенный дубляж на ${lang.name}`;
+                btn.addEventListener("click", () => launchSingleDubbing(code));
+                dubbingBar.appendChild(btn);
+            }
+        }
+        
+        if (ttsBar) {
+            ttsBar.innerHTML = "";
+            for (const [code, lang] of Object.entries(languages)) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "btn-quick-pill";
+                btn.innerHTML = `<span class="pill-code">${code.toUpperCase()}</span><span class="pill-name">${lang.name}</span>`;
+                btn.title = `Озвучить на ${lang.name}`;
+                btn.addEventListener("click", () => launchSingleTTS(code));
+                ttsBar.appendChild(btn);
+            }
+        }
+        
+        if (hybridBar) {
+            hybridBar.innerHTML = "";
+            for (const [code, lang] of Object.entries(languages)) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "btn-quick-pill";
+                btn.innerHTML = `<span class="pill-code">${code.toUpperCase()}</span><span class="pill-name">${lang.name}</span>`;
+                btn.title = `Гибридный перевод на ${lang.name}`;
+                btn.addEventListener("click", () => launchSingleHybrid(code));
+                hybridBar.appendChild(btn);
+            }
+        }
+    }
+
+    function renderLangsGrid() {
+        domLangsGrid.innerHTML = "";
+        for (const [code, lang] of Object.entries(languages)) {
+            const item = document.createElement("div");
+            item.className = "lang-item";
+            item.dataset.code = code;
+            item.innerHTML = `
+                <div class="lang-checkbox"></div>
+                <span class="lang-flag">${lang.flag}</span>
+                <div class="lang-info-mini">
+                    <span class="lang-name">${lang.name}</span>
+                    <span class="lang-code-tag">${code}</span>
+                </div>
+                <button class="btn-quick-translate" title="Перевести только на этот язык">🚀</button>
+            `;
+            
+            // Toggle selection on click (except if button clicked)
+            item.addEventListener("click", (e) => {
+                if (e.target.closest(".btn-quick-translate")) {
+                    e.stopPropagation();
+                    launchSingleDubbing(code);
+                    return;
+                }
+                toggleLang(code);
+            });
+            domLangsGrid.appendChild(item);
+        }
+    }
+
+    async function launchSingleDubbing(code) {
+        if (!apiKeyValid || !uploadedFile) {
+            alert("Сначала введите API-ключ и загрузите файл!");
+            return;
+        }
+        
+        // Temporarily select only this language for the launch summary/logic
+        const prevSelected = new Set(selectedLangs);
+        selectedLangs.clear();
+        selectedLangs.add(code);
+        
+        await launchDubbing();
+        
+        // Restore previous selection if needed (or keep it as is)
+        // selectedLangs = prevSelected;
+        // updateLangUI();
+    }
+
+    function toggleLang(code) {
+        if (selectedLangs.has(code)) {
+            selectedLangs.delete(code);
+        } else {
+            selectedLangs.add(code);
+        }
+        updateLangUI();
+        updateSteps();
+    }
+
+    function applyPreset(count) {
+        selectedLangs.clear();
+        if (count > 0) {
+            const allCodes = Object.keys(languages);
+            const topCodes = allCodes.slice(0, Math.min(count, allCodes.length));
+            topCodes.forEach((c) => selectedLangs.add(c));
+        }
+        updateLangUI();
+        updateSteps();
+    }
+
+    function updateLangUI() {
+        domLangsGrid.querySelectorAll(".lang-item").forEach((item) => {
+            const code = item.dataset.code;
+            const isSelected = selectedLangs.has(code);
+            item.classList.toggle("selected", isSelected);
+            item.querySelector(".lang-checkbox").textContent = isSelected ? "✓" : "";
+        });
+        domSelectedCount.textContent = selectedLangs.size;
+
+        // Update preset button highlights
+        $$(".btn-preset").forEach((btn) => {
+            const countAttr = btn.dataset.count;
+            const isAll = countAttr === "all" && selectedLangs.size === Object.keys(languages).length;
+            const isExact = parseInt(countAttr) === selectedLangs.size;
+            btn.classList.toggle("active", isAll || isExact);
+        });
+
+        // langs status
+        const langsStatus = $("#langs-status");
+        if (selectedLangs.size > 0) {
+            langsStatus.textContent = `✓ ${selectedLangs.size} языков`;
+            langsStatus.className = "step-status valid";
+        } else {
+            langsStatus.textContent = "";
+            langsStatus.className = "step-status";
+        }
+    }
+
+    // ─── API Key ────────────────────────────────────────────────
+    async function validateApiKey() {
+        const key = domApiKey.value.trim();
+        if (!key) {
+            showApiStatus("Введите ключ", false);
+            return;
+        }
+
+        domBtnValidate.disabled = true;
+        domBtnValidate.textContent = "Проверяю...";
+
+        try {
+            const resp = await fetch("/api/validate-key", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ api_key: key }),
+            });
+
+            const data = await resp.json();
+
+            if (data.valid) {
+                apiKeyValid = true;
+                localStorage.setItem("elevenlabs_api_key", key);
+                showApiStatus("✓ Ключ валидный", true);
+                domApiInfo.classList.remove("collapsed");
+                domApiTier.textContent = data.tier || "—";
+                const used = data.character_count || 0;
+                const limit = data.character_limit || 0;
+                domApiChars.textContent = `${used.toLocaleString()} / ${limit.toLocaleString()}`;
+                if (data.models && Array.isArray(data.models)) {
+                    updateModelsUI(data.models);
+                }
+            } else {
+                apiKeyValid = false;
+                showApiStatus(data.error || "Неверный ключ", false);
+                domApiInfo.classList.add("collapsed");
+            }
+        } catch (err) {
+            apiKeyValid = false;
+            showApiStatus("Ошибка соединения", false);
+        }
+
+        domBtnValidate.disabled = false;
+        domBtnValidate.textContent = "Проверить";
+        updateSteps();
+    }
+
+    function showApiStatus(msg, valid) {
+        domApiStatus.textContent = (valid ? "✓ " : "✕ ") + msg;
+        domApiStatus.className = "step-status " + (valid ? "valid" : "invalid");
+    }
+
+    function updateModelsUI(modelsList) {
+        if (!modelsList || !Array.isArray(modelsList) || modelsList.length === 0) return;
+        const selects = [$("#tts-model-select"), $("#hybrid-model-select")];
+        selects.forEach((sel) => {
+            if (!sel) return;
+            const currentVal = sel.value || "eleven_v4";
+            sel.innerHTML = "";
+            modelsList.forEach((m) => {
+                const opt = document.createElement("option");
+                opt.value = m.model_id;
+                opt.textContent = m.name;
+                if (m.description) opt.title = m.description;
+                if (m.model_id === currentVal) opt.selected = true;
+                sel.appendChild(opt);
+            });
+            if (!sel.value && sel.options.length > 0) {
+                sel.options[0].selected = true;
+            }
+        });
+    }
+
+    let uploadedFileDuration = null;
+    let hybridFileDuration = null;
+
+    function detectMediaDuration(file, callback) {
+        try {
+            const url = URL.createObjectURL(file);
+            const media = file.name.match(/\.(mp4|webm)$/i) ? document.createElement("video") : document.createElement("audio");
+            media.preload = "metadata";
+            media.onloadedmetadata = () => {
+                URL.revokeObjectURL(url);
+                callback(media.duration || 0);
+            };
+            media.onerror = () => {
+                URL.revokeObjectURL(url);
+                callback(0);
+            };
+            media.src = url;
+        } catch (e) {
+            callback(0);
+        }
+    }
+
+    function calculateEstimatedCredits(mode) {
+        if (mode === "dubbing") {
+            const numLangs = selectedLangs.size || 1;
+            const durationSec = uploadedFileDuration || (uploadedFile ? Math.max(10, Math.round(uploadedFile.size / 32000)) : 0);
+            const minutes = Math.max(0.1, durationSec / 60);
+            const dubbingVer = $("#dubbing-version-select") ? $("#dubbing-version-select").value : "v2";
+            
+            // Тарифы ElevenLabs:
+            // Dubbing v1: $0.50/мин (~1000 кредитов/символов в минуту)
+            // Dubbing v2 Alpha: $2.20/мин (~4400 кредитов/символов в минуту)
+            const creditsPerMinute = (dubbingVer === "v2") ? 4400 : 1000;
+            const pricePerMinuteUSD = (dubbingVer === "v2") ? 2.20 : 0.50;
+
+            const totalCredits = Math.round(minutes * creditsPerMinute * numLangs);
+            const totalUSD = (minutes * pricePerMinuteUSD * numLangs).toFixed(2);
+
+            return {
+                credits: totalCredits,
+                duration: durationSec,
+                numLangs: numLangs,
+                version: dubbingVer,
+                text: `${totalCredits.toLocaleString()} кредитов (~$${totalUSD} • ~${Math.round(durationSec)}с × ${numLangs} яз. • ${dubbingVer.toUpperCase()})`
+            };
+        } else if (mode === "tts") {
+            const textInput = $("#tts-text-input");
+            const text = textInput ? textInput.value.trim() : "";
+            const numLangs = ttsSelectedLangs.size || 1;
+            const charCount = text.length || 0;
+            const model = $("#tts-model-select") ? $("#tts-model-select").value : "eleven_v4";
+            // Flash и Turbo модели списывают 0.5x кредитов, остальные (v4, v3, multilingual_v2) — 1.0x
+            const multiplier = (model.includes("flash") || model.includes("turbo")) ? 0.5 : 1.0;
+            const totalCredits = Math.round(charCount * multiplier * numLangs);
+            return {
+                credits: totalCredits,
+                chars: charCount,
+                numLangs: numLangs,
+                text: `${totalCredits.toLocaleString()} кредитов (${charCount} симв. × ${numLangs} яз. × ${multiplier}x)`
+            };
+        } else if (mode === "hybrid") {
+            const numLangs = hybridSelectedLangs.size || 1;
+            const durationSec = hybridFileDuration || (hybridFile ? Math.max(10, Math.round(hybridFile.size / 32000)) : 0);
+            // В среднем 15 символов в секунду речи для TTS
+            const estChars = Math.round(durationSec * 14);
+            const model = $("#hybrid-model-select") ? $("#hybrid-model-select").value : "eleven_v4";
+            const multiplier = (model.includes("flash") || model.includes("turbo")) ? 0.5 : 1.0;
+            const totalCredits = Math.round(estChars * multiplier * numLangs);
+            return {
+                credits: totalCredits,
+                duration: durationSec,
+                estChars: estChars,
+                numLangs: numLangs,
+                text: `${totalCredits.toLocaleString()} кредитов (~${Math.round(durationSec)} сек / ~${estChars} симв. × ${numLangs} яз. × ${multiplier}x)`
+            };
+        }
+        return { credits: 0, text: "0 кредитов" };
+    }
+
+    // ─── File Upload ────────────────────────────────────────────
+    function handleFileSelect(e) {
+        if (e.target.files.length > 0) {
+            setFile(e.target.files[0]);
+        }
+    }
+
+    function setFile(file) {
+        const validExts = [".mp3", ".mp4", ".wav", ".m4a", ".webm", ".ogg"];
+        const ext = "." + file.name.split(".").pop().toLowerCase();
+        if (!validExts.includes(ext)) {
+            alert("Неподдерживаемый формат файла.\nПоддерживаются: " + validExts.join(", "));
+            return;
+        }
+
+        uploadedFile = file;
+        uploadedFileDuration = null;
+        domFileName.textContent = file.name;
+        domFileSize.textContent = formatSize(file.size);
+        domUploadZone.classList.add("hidden");
+        domFileInfo.classList.remove("collapsed");
+
+        const fileStatus = $("#file-status");
+        fileStatus.textContent = "✓ Файл загружен";
+        fileStatus.className = "step-status valid";
+
+        detectMediaDuration(file, (dur) => {
+            uploadedFileDuration = dur;
+            updateSteps();
+        });
+
+        updateSteps();
+    }
+
+    function removeFile() {
+        uploadedFile = null;
+        uploadedFileDuration = null;
+        domFileInput.value = "";
+        domUploadZone.classList.remove("hidden");
+        domFileInfo.classList.add("collapsed");
+
+        const fileStatus = $("#file-status");
+        fileStatus.textContent = "";
+        fileStatus.className = "step-status";
+
+        updateSteps();
+    }
+
+    function formatSize(bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    }
+
+    // ─── Steps Management ───────────────────────────────────────
+    function updateSteps() {
+        // Step 2: File — unlocked after API key
+        domStepFile.classList.toggle("disabled", !apiKeyValid);
+
+        // Step 3: Langs — unlocked after file
+        domStepLangs.classList.toggle("disabled", !apiKeyValid || !uploadedFile);
+
+        // Step 4: Launch — unlocked after langs selected
+        const canLaunch = apiKeyValid && uploadedFile && selectedLangs.size > 0;
+        domStepLaunch.classList.toggle("disabled", !canLaunch);
+
+        if (canLaunch) {
+            domSummaryFile.textContent = uploadedFile.name;
+            const langNames = Array.from(selectedLangs).map(
+                (c) => (languages[c] ? languages[c].flag + " " + languages[c].name : c)
+            );
+            domSummaryLangs.textContent = langNames.join(", ");
+
+            const est = calculateEstimatedCredits("dubbing");
+            const sumEl = $("#dubbing-summary-credits");
+            if (sumEl) sumEl.textContent = `~${est.credits.toLocaleString()} кредитов`;
+            const badgeDetail = $("#dubbing-credits-detail");
+            if (badgeDetail) badgeDetail.textContent = est.text;
+        }
+    }
+
+    // ─── Launch Dubbing ─────────────────────────────────────────
+    async function launchDubbing() {
+        if (!apiKeyValid || !uploadedFile || selectedLangs.size === 0) return;
+
+        domBtnLaunch.disabled = true;
+        domBtnLaunch.innerHTML = '<span class="spinner" style="width:18px;height:18px;border-width:2px;"></span> Отправка...';
+
+        const formData = new FormData();
+        formData.append("api_key", domApiKey.value.trim());
+        formData.append("file", uploadedFile);
+        formData.append("languages", Array.from(selectedLangs).join(","));
+        formData.append("source_lang", domSourceLang.value);
+        formData.append("num_speakers", domNumSpeakers.value);
+        formData.append("drop_bg_audio", $("#drop-bg-audio").checked ? "true" : "false");
+        formData.append("highest_res", $("#highest-res").checked ? "true" : "false");
+        formData.append("dubbing_mode", $("#dubbing-version-select") ? $("#dubbing-version-select").value : "v2");
+        formData.append("cloning_strength", $("#cloning-strength") ? $("#cloning-strength").value : "7.0");
+        formData.append("disable_voice_cloning", $("#disable-voice-cloning") && $("#disable-voice-cloning").checked ? "true" : "false");
+        formData.append("use_profanity_filter", $("#use-profanity-filter") && $("#use-profanity-filter").checked ? "true" : "false");
+        formData.append("max_words_per_sub", domMaxWordsSlider ? domMaxWordsSlider.value : "0");
+        formData.append("create_subtitles", $("#create-subtitles").checked ? "true" : "false");
+
+        try {
+            const resp = await fetch("/api/start", {
+                method: "POST",
+                body: formData,
+            });
+
+            const data = await resp.json();
+
+            if (data.error) {
+                alert("Ошибка: " + data.error);
+                domBtnLaunch.disabled = false;
+                domBtnLaunch.innerHTML = '<span class="btn-launch-icon">🚀</span> Начать дубляж';
+                return;
+            }
+
+            currentSessionId = data.session_id;
+            showProgressUI(data.languages);
+            startPolling();
+        } catch (err) {
+            alert("Ошибка соединения: " + err.message);
+            domBtnLaunch.disabled = false;
+            domBtnLaunch.innerHTML = '<span class="btn-launch-icon">🚀</span> Начать дубляж';
+        }
+    }
+
+    // ─── Progress UI ────────────────────────────────────────────
+    function showProgressUI(langs) {
+        // Hide steps 1-4, show progress
+        $$(".step").forEach((s) => s.classList.add("disabled"));
+        domStepProgress.classList.remove("hidden");
+        domStepProgress.scrollIntoView({ behavior: "smooth" });
+
+        domProgressGrid.innerHTML = "";
+        for (const lang of langs) {
+            const info = languages[lang] || { flag: "🌐", name: lang };
+            const card = document.createElement("div");
+            card.className = "progress-card";
+            card.id = `progress-${lang}`;
+            card.innerHTML = `
+                <div class="progress-card-top">
+                    <div class="progress-lang-row">
+                        <span class="progress-code-badge">${lang.toUpperCase()}</span>
+                        <span class="progress-lang-name">${info.name}</span>
+                    </div>
+                    <span class="progress-status-badge" id="status-text-${lang}">В очереди...</span>
+                </div>
+                <div class="progress-actions" id="actions-${lang}"></div>
+            `;
+            domProgressGrid.appendChild(card);
+        }
+
+        updateProgressBar(0, langs.length);
+    }
+
+    function startPolling() {
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(pollStatus, 3000);
+        pollStatus();
+    }
+
+    async function pollStatus() {
+        if (!currentSessionId) return;
+
+        try {
+            const resp = await fetch(`/api/status/${currentSessionId}`);
+            const data = await resp.json();
+
+            if (data.error) return;
+
+            let completed = 0;
+            let failed = 0;
+            let total = Object.keys(data).length;
+
+            for (const [lang, info] of Object.entries(data)) {
+                const card = $(`#progress-${lang}`);
+                const statusEl = $(`#status-text-${lang}`);
+                const actionsEl = $(`#actions-${lang}`);
+                if (!card || !statusEl) continue;
+
+                // Remove old classes
+                card.classList.remove("processing", "completed", "failed");
+
+                switch (info.status) {
+                    case "queued":
+                        statusEl.textContent = "В очереди...";
+                        break;
+
+                    case "processing":
+                        card.classList.add("processing");
+                        statusEl.textContent = "Обработка...";
+                        break;
+
+                    case "completed":
+                        card.classList.add("completed");
+                        statusEl.textContent = "✓ Готово";
+                        completed++;
+                        // Show download buttons
+                        if (!actionsEl.hasChildNodes()) {
+                            let mediaBtn = '';
+                            if (info.ext === '.mp4') {
+                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" onclick="openOutputFolder('${currentSessionId}')" download><span>🎥</span> Скачать MP4</a>`;
+                            } else {
+                                mediaBtn = `<a class="btn-download btn-download-primary" href="/api/download/${currentSessionId}/${lang}" onclick="openOutputFolder('${currentSessionId}')" download><span>🎵</span> Скачать MP3</a>`;
+                            }
+                            
+                            let srtBtn = '';
+                            if (info.has_srt) {
+                                srtBtn = `<a class="btn-download" href="/api/transcript/${currentSessionId}/${lang}" download><span>📝</span> SRT</a>`;
+                            }
+
+                            let folderBtn = `<button class="btn-download btn-folder" onclick="openOutputFolder('${currentSessionId}')" type="button" title="Открыть папку с файлами в Проводнике Windows"><span>📂</span> Папка</button>`;
+                            
+                            actionsEl.innerHTML = `
+                                ${mediaBtn}
+                                ${srtBtn}
+                                ${folderBtn}
+                            `;
+                        }
+                        break;
+
+                    case "failed":
+                        card.classList.add("failed");
+                        statusEl.textContent = "✕ " + (info.error || "Ошибка");
+                        failed++;
+                        break;
+                }
+            }
+
+            updateProgressBar(completed + failed, total);
+
+            // Update subtitle
+            if (completed + failed === total) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+                domProgressSubtitle.innerHTML = `Завершено: ${completed} готово, ${failed} ошибок &nbsp;&bull;&nbsp; <a href="javascript:void(0)" onclick="openOutputFolder('${currentSessionId}')" style="color: #60a5fa; text-decoration: underline; font-weight: 600;">📂 Открыть папку outputs</a>`;
+
+                // Allow restarting
+                domBtnLaunch.disabled = false;
+                domBtnLaunch.innerHTML = '<span class="btn-launch-icon">🚀</span> Начать новый дубляж';
+                $$(".step").forEach((s) => s.classList.remove("disabled"));
+            } else {
+                domProgressSubtitle.textContent = `Обработка: ${completed} из ${total} готово...`;
+            }
+        } catch (err) {
+            console.error("Poll error:", err);
+        }
+    }
+
+    function updateProgressBar(done, total) {
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        domProgressBar.style.width = pct + "%";
+        domProgressText.textContent = `${done} / ${total}`;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // ─── TTS MODE ─────────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════════
+
+    let currentMode = "dubbing";
+    let ttsElKeyValid = false;
+    let ttsOpenaiKeyValid = false;
+    let ttsSelectedLangs = new Set();
+    let ttsSessionId = null;
+    let ttsPollTimer = null;
+    let ttsVoices = [];
+    let ttsPreviewTranslations = {};
+
+    // ─── Mode Switching ─────────────────────────────────────────
+    const modeBtns = $$(".mode-btn");
+    modeBtns.forEach(btn => {
+        btn.addEventListener("click", () => {
+            const mode = btn.dataset.mode;
+            if (mode === currentMode) return;
+            currentMode = mode;
+
+            stopActivePreview();
+
+            modeBtns.forEach(b => b.classList.remove("active"));
+            btn.classList.add("active");
+
+            const dubbingSections = [
+                $("#step-api"), $("#step-file"), $("#step-langs"),
+                $("#step-launch"), $("#step-progress")
+            ];
+            const ttsSections = $$(".tts-section");
+            const hybridSections = $$(".hybrid-section");
+
+            // Hide all
+            dubbingSections.forEach(s => { if(s) s.classList.add("hidden"); });
+            ttsSections.forEach(s => s.classList.add("hidden"));
+            hybridSections.forEach(s => s.classList.add("hidden"));
+
+            if (mode === "dubbing") {
+                dubbingSections.forEach(s => { if(s) s.classList.remove("hidden"); });
+            } else if (mode === "tts") {
+                ttsSections.forEach(s => s.classList.remove("hidden"));
+                const ttsProgress = $("#tts-step-progress");
+                if (ttsProgress && !ttsSessionId) ttsProgress.classList.add("hidden");
+                initTTSMode();
+            } else if (mode === "hybrid") {
+                hybridSections.forEach(s => s.classList.remove("hidden"));
+                const hybridProgress = $("#hybrid-step-progress");
+                if (hybridProgress && !hybridSessionId) hybridProgress.classList.add("hidden");
+                initHybridMode();
+            }
+        });
+    });
+
+    function initTTSMode() {
+        // Load saved keys
+        const savedElKey = localStorage.getItem("elevenlabs_api_key");
+        const savedOpenaiKey = localStorage.getItem("openai_api_key");
+        const ttsElInput = $("#tts-elevenlabs-key");
+        const ttsOaiInput = $("#tts-openai-key");
+
+        if (savedElKey && ttsElInput) ttsElInput.value = savedElKey;
+        if (savedOpenaiKey && ttsOaiInput) ttsOaiInput.value = savedOpenaiKey;
+
+        renderTTSLangsGrid();
+        setupTTSEvents();
+
+        // Auto-validate saved keys
+        if (savedElKey) validateTTSElKey();
+        if (savedOpenaiKey) validateTTSOpenaiKey();
+    }
+
+    let ttsEventsSetup = false;
+    function setupTTSEvents() {
+        if (ttsEventsSetup) return;
+        ttsEventsSetup = true;
+
+        $("#btn-validate-el-key").addEventListener("click", validateTTSElKey);
+        $("#btn-validate-openai-key").addEventListener("click", validateTTSOpenaiKey);
+
+        // Text input
+        const textInput = $("#tts-text-input");
+        if (textInput) {
+            textInput.addEventListener("input", () => {
+                const count = textInput.value.length;
+                $("#tts-char-count").textContent = count + " символов";
+                updateTTSSteps();
+            });
+        }
+
+        // TTS Presets
+        $$(".tts-preset").forEach(btn => {
+            btn.addEventListener("click", () => applyTTSPreset(parseInt(btn.dataset.count)));
+        });
+
+        // Speed slider
+        const speedSlider = $("#tts-speed");
+        if (speedSlider) {
+            speedSlider.addEventListener("input", () => {
+                const val = parseFloat(speedSlider.value);
+                const label = $("#tts-speed-label");
+                label.textContent = val.toFixed(2) + "×";
+                if (val < 0.95) {
+                    label.style.background = "rgba(96,165,250,0.15)";
+                    label.style.color = "#60a5fa";
+                } else if (val > 1.05) {
+                    label.style.background = "rgba(251,191,36,0.15)";
+                    label.style.color = "#fbbf24";
+                } else {
+                    label.style.background = "rgba(16,185,129,0.15)";
+                    label.style.color = "#10b981";
+                }
+            });
+        }
+
+        // Target duration hint
+        const durationInput = $("#tts-target-duration");
+        if (durationInput) {
+            durationInput.addEventListener("input", () => {
+                const hint = $("#tts-duration-hint");
+                hint.style.display = durationInput.value ? "block" : "none";
+            });
+        }
+
+        // Subtitle controls toggle visibility
+        const ttsCreateSubsCheck = $("#tts-create-subtitles");
+        if (ttsCreateSubsCheck) {
+            const toggleWrapper = () => {
+                const wrapper = $("#tts-subtitle-controls-wrapper");
+                if (wrapper) {
+                    wrapper.style.display = ttsCreateSubsCheck.checked ? "flex" : "none";
+                }
+            };
+            ttsCreateSubsCheck.addEventListener("change", toggleWrapper);
+            toggleWrapper(); // run once initially
+        }
+
+        // Launch
+        $("#btn-tts-launch").addEventListener("click", launchTTS);
+
+        $("#btn-tts-preview-cancel").addEventListener("click", () => {
+            $("#tts-step-translation-preview").classList.add("hidden");
+        });
+
+        $("#btn-tts-preview-submit").addEventListener("click", () => {
+            const list = $("#tts-preview-list");
+            const customTranslations = {};
+            const splitMode = $("#tts-split-paragraphs").checked;
+            
+            for (const lang of ttsSelectedLangs) {
+                const cardBtn = list.querySelector(`.btn-tts-preview-voice-single[data-lang="${lang}"]`);
+                if (!cardBtn) continue;
+                const card = cardBtn.closest(".translation-preview-card");
+                
+                if (splitMode) {
+                    const compiledVal = [];
+                    card.querySelectorAll(".tts-paragraph-row").forEach(row => {
+                        const txt = row.querySelector(".tts-paragraph-input").value.trim();
+                        const durVal = row.querySelector(".tts-paragraph-dur").value.trim();
+                        const dur = durVal ? parseFloat(durVal) : null;
+                        
+                        const spSel = row.querySelector(".tts-paragraph-speaker-select");
+                        let voiceId = null;
+                        if (spSel) {
+                            const spId = parseInt(spSel.value);
+                            const speaker = ttsSpeakers.find(sp => sp.id === spId);
+                            if (speaker) voiceId = speaker.voiceId;
+                        }
+                        
+                        compiledVal.push({ text: txt, target_duration: dur, voice_id: voiceId });
+                    });
+                    customTranslations[lang] = compiledVal;
+                } else {
+                    const textVal = card.querySelector(".preview-textarea").value.trim();
+                    customTranslations[lang] = textVal;
+                }
+            }
+            launchTTSFinal(customTranslations, Array.from(ttsSelectedLangs));
+        });
+
+        // Voice Settings sliders
+        const sliders = [
+            { id: "tts-stability", label: "val-stability", suffix: "%" },
+            { id: "tts-similarity", label: "val-similarity", suffix: "%" },
+            { id: "tts-style", label: "val-style", suffix: "%" }
+        ];
+
+        sliders.forEach(s => {
+            const el = document.getElementById(s.id);
+            if (el) {
+                el.addEventListener("input", () => {
+                    document.getElementById(s.label).textContent = el.value + s.suffix;
+                });
+            }
+        });
+    }
+
+    // ─── TTS Key Validation ─────────────────────────────────────
+    async function validateTTSElKey() {
+        const key = $("#tts-elevenlabs-key").value.trim();
+        if (!key) return;
+        const btn = $("#btn-validate-el-key");
+        btn.disabled = true;
+        btn.textContent = "...";
+
+        try {
+            const resp = await fetch("/api/validate-key", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({api_key: key}),
+            });
+            const data = await resp.json();
+            ttsElKeyValid = !!data.valid;
+            if (ttsElKeyValid) {
+                localStorage.setItem("elevenlabs_api_key", key);
+                loadVoices(key);
+            }
+        } catch { ttsElKeyValid = false; }
+
+        btn.disabled = false;
+        btn.textContent = "Проверить";
+        updateTTSKeysStatus();
+        updateTTSSteps();
+    }
+
+    async function validateTTSOpenaiKey() {
+        const key = $("#tts-openai-key").value.trim();
+        if (!key) return;
+        const btn = $("#btn-validate-openai-key");
+        btn.disabled = true;
+        btn.textContent = "...";
+
+        try {
+            const resp = await fetch("/api/validate-openai-key", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({api_key: key}),
+            });
+            const data = await resp.json();
+            ttsOpenaiKeyValid = !!data.valid;
+            if (ttsOpenaiKeyValid) {
+                localStorage.setItem("openai_api_key", key);
+            }
+        } catch { ttsOpenaiKeyValid = false; }
+
+        btn.disabled = false;
+        btn.textContent = "Проверить";
+        updateTTSKeysStatus();
+        updateTTSSteps();
+    }
+
+    function updateTTSKeysStatus() {
+        const statusEl = $("#tts-keys-status");
+        const infoEl = $("#tts-keys-info");
+        if (ttsElKeyValid && ttsOpenaiKeyValid) {
+            statusEl.textContent = "✓ Оба ключа OK";
+            statusEl.className = "step-status valid";
+            infoEl.classList.remove("collapsed");
+        } else if (ttsElKeyValid || ttsOpenaiKeyValid) {
+            const which = ttsElKeyValid ? "ElevenLabs ✓" : "OpenAI ✓";
+            statusEl.textContent = which;
+            statusEl.className = "step-status";
+            infoEl.classList.add("collapsed");
+        } else {
+            statusEl.textContent = "";
+            statusEl.className = "step-status";
+            infoEl.classList.add("collapsed");
+        }
+    }
+
+    // ─── Load Voices ────────────────────────────────────────────
+    async function loadVoices(apiKey) {
+        const sel = $("#tts-voice-select");
+        sel.innerHTML = '<option value="">— Загрузка... —</option>';
+        try {
+            const resp = await fetch("/api/voices", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({api_key: apiKey}),
+            });
+            const data = await resp.json();
+            ttsVoices = data.voices || [];
+            
+            // Reset filters to default
+            $("#tts-gender-filter").value = "all";
+            $("#tts-age-filter").value = "all";
+            
+            populateFilteredVoices("tts");
+            renderSpeaker1Row("tts");
+            updateSpeakersState("tts");
+        } catch {
+            sel.innerHTML = '<option value="">— Ошибка загрузки —</option>';
+        }
+    }
+
+    // ─── TTS Languages ──────────────────────────────────────────
+    function renderTTSLangsGrid() {
+        const grid = $("#tts-langs-grid");
+        if (!grid) return;
+        if (Object.keys(languages).length === 0) return; // Wait for languages
+        if (grid.querySelectorAll(".lang-item").length > 0) return; // Already rendered
+        
+        grid.innerHTML = "";
+        for (const [code, lang] of Object.entries(languages)) {
+            const item = document.createElement("div");
+            item.className = "lang-item";
+            item.dataset.code = code;
+            item.innerHTML = `
+                <div class="lang-checkbox"></div>
+                <span class="lang-flag">${lang.flag}</span>
+                <div class="lang-info-mini">
+                    <span class="lang-name">${lang.name}</span>
+                    <span class="lang-code-tag">${code}</span>
+                </div>
+                <button class="btn-quick-translate" title="Озвучить только этот язык">✨</button>
+            `;
+            item.addEventListener("click", (e) => {
+                if (e.target.closest(".btn-quick-translate")) {
+                    e.stopPropagation();
+                    launchSingleTTS(code);
+                    return;
+                }
+                toggleTTSLang(code);
+            });
+            grid.appendChild(item);
+        }
+    }
+
+    async function launchSingleTTS(code) {
+        if (!ttsElKeyValid || !ttsOpenaiKeyValid) {
+            alert("Сначала проверьте API-ключи!");
+            return;
+        }
+        const text = $("#tts-text-input").value.trim();
+        if (!text) {
+            alert("Введите текст!");
+            return;
+        }
+        
+        ttsSelectedLangs.clear();
+        ttsSelectedLangs.add(code);
+        updateTTSLangUI();
+        await launchTTS();
+    }
+
+    function toggleTTSLang(code) {
+        if (ttsSelectedLangs.has(code)) ttsSelectedLangs.delete(code);
+        else ttsSelectedLangs.add(code);
+        updateTTSLangUI();
+        updateTTSSteps();
+    }
+
+    function applyTTSPreset(count) {
+        ttsSelectedLangs.clear();
+        if (count > 0) {
+            Object.keys(languages).slice(0, count).forEach(c => ttsSelectedLangs.add(c));
+        }
+        updateTTSLangUI();
+        updateTTSSteps();
+    }
+
+    function updateTTSLangUI() {
+        const grid = $("#tts-langs-grid");
+        if (!grid) return;
+        grid.querySelectorAll(".lang-item").forEach(item => {
+            const code = item.dataset.code;
+            const sel = ttsSelectedLangs.has(code);
+            item.classList.toggle("selected", sel);
+            item.querySelector(".lang-checkbox").textContent = sel ? "✓" : "";
+        });
+        $("#tts-selected-count").textContent = ttsSelectedLangs.size;
+
+        const langsStatus = $("#tts-langs-status");
+        if (ttsSelectedLangs.size > 0) {
+            langsStatus.textContent = `✓ ${ttsSelectedLangs.size} языков`;
+            langsStatus.className = "step-status valid";
+        } else {
+            langsStatus.textContent = "";
+            langsStatus.className = "step-status";
+        }
+    }
+
+    // ─── TTS Steps Management ───────────────────────────────────
+    function updateTTSSteps() {
+        const bothKeys = ttsElKeyValid && ttsOpenaiKeyValid;
+        const textInput = $("#tts-text-input");
+        const hasText = textInput && textInput.value.trim().length > 0;
+        const voiceSel = $("#tts-voice-select");
+        const hasVoice = voiceSel && voiceSel.value;
+
+        $("#tts-step-text").classList.toggle("disabled", !bothKeys);
+        $("#tts-step-langs").classList.toggle("disabled", !bothKeys || !hasText);
+        const canLaunch = bothKeys && hasText && hasVoice && ttsSelectedLangs.size > 0;
+        $("#tts-step-launch").classList.toggle("disabled", !canLaunch);
+
+        if (canLaunch) {
+            const txt = textInput.value.trim();
+            $("#tts-summary-text").textContent = txt.length > 80 ? txt.slice(0, 80) + "..." : txt;
+            const selectedVoice = ttsVoices.find(v => v.voice_id === voiceSel.value);
+            $("#tts-summary-voice").textContent = selectedVoice ? selectedVoice.name : voiceSel.value;
+            const langNames = Array.from(ttsSelectedLangs).map(
+                c => (languages[c] ? languages[c].flag + " " + languages[c].name : c)
+            );
+            $("#tts-summary-langs").textContent = langNames.join(", ");
+
+            const est = calculateEstimatedCredits("tts");
+            const sumEl = $("#tts-summary-credits");
+            if (sumEl) sumEl.textContent = `~${est.credits.toLocaleString()} кредитов`;
+            const badgeDetail = $("#tts-credits-detail");
+            if (badgeDetail) badgeDetail.textContent = est.text;
+        }
+
+        // Text status
+        const textStatus = $("#tts-text-status");
+        if (hasText) {
+            textStatus.textContent = "✓ Текст введён";
+            textStatus.className = "step-status valid";
+        } else {
+            textStatus.textContent = "";
+            textStatus.className = "step-status";
+        }
+    }
+
+    // ─── Launch TTS ─────────────────────────────────────────────
+    async function launchTTS() {
+        if (!ttsElKeyValid || !ttsOpenaiKeyValid) {
+            alert("Сначала проверьте API-ключи!");
+            return;
+        }
+        const text = $("#tts-text-input").value.trim();
+        if (!text) {
+            alert("Введите текст!");
+            return;
+        }
+        if (ttsSelectedLangs.size === 0) {
+            alert("Выберите хотя бы один язык!");
+            return;
+        }
+
+        const previewChecked = $("#tts-preview-translation") && $("#tts-preview-translation").checked;
+        if (previewChecked) {
+            const btn = $("#btn-tts-launch");
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner" style="width:18px;height:18px;border-width:2px;"></span> 🤖 ChatGPT переводит...';
+            try {
+                const resp = await fetch("/api/tts/translate", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({
+                        openai_key: $("#tts-openai-key").value.trim(),
+                        text: cleanTtsScript(text),
+                        languages: Array.from(ttsSelectedLangs),
+                        source_lang: $("#tts-source-lang").value,
+                        translation_mode: $("#tts-trans-mode").value,
+                        split_by_paragraphs: $("#tts-split-paragraphs").checked,
+                    }),
+                });
+                const data = await resp.json();
+                if (data.error) {
+                    alert("Ошибка перевода: " + data.error);
+                    btn.disabled = false;
+                    btn.innerHTML = '<span class="btn-launch-icon">✨</span> Перевести и озвучить';
+                    return;
+                }
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">✨</span> Перевести и озвучить';
+                showTTSPreview(data.translations);
+            } catch (err) {
+                alert("Ошибка перевода: " + err.message);
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">✨</span> Перевести и озвучить';
+            }
+            return;
+        }
+
+        await launchTTSFinal(null, Array.from(ttsSelectedLangs));
+    }
+
+    async function launchTTSFinal(customTranslations, languagesList) {
+        const btn = $("#btn-tts-launch");
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner" style="width:18px;height:18px;border-width:2px;"></span> Отправка...';
+
+        const payload = {
+            elevenlabs_key: $("#tts-elevenlabs-key").value.trim(),
+            openai_key: $("#tts-openai-key").value.trim(),
+            text: $("#tts-text-input").value.trim(),
+            languages: languagesList,
+            source_lang: $("#tts-source-lang").value,
+            translation_mode: $("#tts-trans-mode").value,
+            voice_id: $("#tts-voice-select").value,
+            model_id: $("#tts-model-select").value,
+            stability: parseFloat($("#tts-stability").value) / 100,
+            similarity: parseFloat($("#tts-similarity").value) / 100,
+            style: parseFloat($("#tts-style").value) / 100,
+            use_boost: $("#tts-use-boost").checked,
+            speaker_voices: getSpeakerVoicesMap("tts"),
+            speed: parseFloat($("#tts-speed").value) || 1.0,
+            target_duration: $("#tts-target-duration").value ? parseFloat($("#tts-target-duration").value) : null,
+            max_words_per_sub: domTTSMaxWordsSlider ? parseInt(domTTSMaxWordsSlider.value) : 0,
+            translations: customTranslations,
+            split_by_paragraphs: $("#tts-split-paragraphs").checked,
+            create_subtitles: $("#tts-create-subtitles").checked
+        };
+
+        try {
+            const resp = await fetch("/api/tts/start", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify(payload),
+            });
+            const data = await resp.json();
+            if (data.error) {
+                alert("Ошибка: " + data.error);
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">✨</span> Перевести и озвучить';
+                return;
+            }
+            $("#tts-step-translation-preview").classList.add("hidden");
+            ttsSessionId = data.session_id;
+            showTTSProgress(data.languages);
+            startTTSPolling();
+        } catch (err) {
+            alert("Ошибка: " + err.message);
+            btn.disabled = false;
+            btn.innerHTML = '<span class="btn-launch-icon">✨</span> Перевести и озвучить';
+        }
+    }
+
+    function showTTSPreview(translations) {
+        const list = $("#tts-preview-list");
+        list.innerHTML = "";
+        ttsPreviewTranslations = translations;
+
+        const splitMode = $("#tts-split-paragraphs").checked;
+        const originalScript = $("#tts-text-input").value.trim();
+        const paraSpeakerIds = parseTtsSpeakersFromScript(originalScript);
+
+        for (const [lang, text] of Object.entries(translations)) {
+            const info = languages[lang] || {flag: "🌐", name: lang};
+            const card = document.createElement("div");
+            card.className = "translation-preview-card";
+            card.style = "background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px; display: flex; flex-direction: column; gap: 8px;";
+            
+            let innerContent = `
+                <div style="display: flex; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 1.3rem;">${info.flag}</span>
+                        <span style="font-weight: 600; font-size: 0.88rem;">${info.name}</span>
+                    </div>
+                    <button class="btn btn-preset btn-tts-preview-voice-single" style="padding: 4px 8px; font-size: 0.75rem;" data-lang="${lang}">Озвучить этот язык</button>
+                </div>
+            `;
+
+            if (splitMode) {
+                // Split paragraphs by newline to render separate editing rows
+                const paragraphs = text.split("\n").map(p => p.trim()).filter(p => p.length > 0);
+                innerContent += `<div class="tts-paragraphs-container" style="display: flex; flex-direction: column; gap: 10px; margin-top: 6px;">`;
+                paragraphs.forEach((paraText, idx) => {
+                    let speakerOptions = "";
+                    ttsSpeakers.forEach(sp => {
+                        const selected = sp.id === paraSpeakerIds[idx] ? "selected" : "";
+                        speakerOptions += `<option value="${sp.id}" ${selected}>${escapeHtml(sp.name)}</option>`;
+                    });
+
+                    innerContent += `
+                        <div class="tts-paragraph-row" style="display: flex; gap: 12px; align-items: flex-start; background: rgba(255,255,255,0.01); border: 1px solid rgba(255,255,255,0.03); border-radius: var(--radius-xs); padding: 8px;">
+                            <div style="display: flex; flex-direction: column; gap: 4px; align-items: center; justify-content: center; min-width: 32px; padding-top: 8px;">
+                                <span style="font-size: 0.75rem; color: rgba(255,255,255,0.3); font-weight: 600;">№${idx + 1}</span>
+                            </div>
+                            <div style="display: flex; flex-direction: column; gap: 4px; width: 110px;">
+                                <span style="font-size: 0.7rem; color: rgba(255,255,255,0.4); font-weight: 600; text-align: center;">Спикер</span>
+                                <select class="tts-paragraph-speaker-select hybrid-segment-speaker-select" style="width: 100%;" data-index="${idx}">
+                                    ${speakerOptions}
+                                </select>
+                            </div>
+                            <div style="flex: 1;">
+                                <textarea class="tts-paragraph-input" style="width: 100%; min-height: 40px; height: auto; padding: 8px; background: rgba(0,0,0,0.25); border: 1px solid var(--border); border-radius: var(--radius-xs); color: var(--text-primary); font-family: var(--font); font-size: 0.85rem; resize: none; overflow-y: hidden; outline: none; line-height: 1.4;" placeholder="Текст абзаца...">${paraText}</textarea>
+                            </div>
+                            <div style="display: flex; flex-direction: column; gap: 4px; width: 90px;">
+                                <span style="font-size: 0.7rem; color: rgba(255,255,255,0.4); font-weight: 600; text-align: center;">Время (сек)</span>
+                                <input type="number" step="0.1" min="0" class="tts-paragraph-dur" style="width: 100%; background: rgba(0,0,0,0.25); border: 1px solid var(--border); border-radius: var(--radius-xs); color: var(--text-primary); padding: 4px 8px; text-align: center; font-size: 0.8rem; font-weight: 600;" placeholder="Авто">
+                            </div>
+                        </div>
+                    `;
+                });
+                innerContent += `</div>`;
+            } else {
+                innerContent += `
+                    <textarea class="tts-textarea preview-textarea" style="width: 100%; min-height: 80px; padding: 10px; background: rgba(0,0,0,0.2); border: 1px solid var(--border); border-radius: var(--radius-xs); color: var(--text-primary); font-family: var(--font); font-size: 0.85rem; resize: none; overflow-y: hidden; outline: none; line-height: 1.4;" data-lang="${lang}">${text}</textarea>
+                `;
+            }
+
+            card.innerHTML = innerContent;
+            list.appendChild(card);
+        }
+
+        $("#tts-step-translation-preview").classList.remove("hidden");
+        $("#tts-step-translation-preview").scrollIntoView({behavior: "smooth"});
+
+        // Auto-expand textareas for visual premium quality
+        list.querySelectorAll(".tts-paragraph-input, .preview-textarea").forEach(ta => {
+            const adjustHeight = () => {
+                ta.style.height = 'auto';
+                ta.style.height = ta.scrollHeight + 'px';
+            };
+            ta.addEventListener("input", adjustHeight);
+            // Pre-expand instantly
+            setTimeout(adjustHeight, 0);
+        });
+
+        // Add listeners for individual voicing buttons
+        list.querySelectorAll(".btn-tts-preview-voice-single").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const lang = btn.dataset.lang;
+                const card = btn.closest(".translation-preview-card");
+                
+                let compiledVal;
+                if (splitMode) {
+                    compiledVal = [];
+                    card.querySelectorAll(".tts-paragraph-row").forEach(row => {
+                        const txt = row.querySelector(".tts-paragraph-input").value.trim();
+                        const durVal = row.querySelector(".tts-paragraph-dur").value.trim();
+                        const dur = durVal ? parseFloat(durVal) : null;
+                        
+                        const spSel = row.querySelector(".tts-paragraph-speaker-select");
+                        let voiceId = null;
+                        if (spSel) {
+                            const spId = parseInt(spSel.value);
+                            const speaker = ttsSpeakers.find(sp => sp.id === spId);
+                            if (speaker) voiceId = speaker.voiceId;
+                        }
+                        
+                        compiledVal.push({ text: txt, target_duration: dur, voice_id: voiceId });
+                    });
+                } else {
+                    compiledVal = card.querySelector(".preview-textarea").value.trim();
+                }
+                
+                launchTTSFinal({ [lang]: compiledVal }, [lang]);
+            });
+        });
+    }
+
+    // ─── TTS Progress ───────────────────────────────────────────
+    function showTTSProgress(langs) {
+        $$(".tts-section.step").forEach(s => s.classList.add("disabled"));
+        const progressEl = $("#tts-step-progress");
+        progressEl.classList.remove("hidden");
+        progressEl.scrollIntoView({behavior: "smooth"});
+
+        const grid = $("#tts-progress-grid");
+        grid.innerHTML = "";
+        for (const lang of langs) {
+            const info = languages[lang] || {flag: "🌐", name: lang};
+            const card = document.createElement("div");
+            card.className = "progress-card";
+            card.id = `tts-progress-${lang}`;
+            card.innerHTML = `
+                <div class="progress-card-top">
+                    <div class="progress-lang-row">
+                        <span class="progress-code-badge">${lang.toUpperCase()}</span>
+                        <span class="progress-lang-name">${info.name}</span>
+                    </div>
+                    <span class="progress-status-badge" id="tts-status-text-${lang}">В очереди...</span>
+                </div>
+                <div class="tts-translated-text" id="tts-translated-${lang}" style="display:none; margin: 4px 0; font-size: 0.78rem; color: rgba(255,255,255,0.7); background: rgba(0,0,0,0.2); padding: 6px 8px; border-radius: 4px;"></div>
+                <div class="progress-actions" id="tts-actions-${lang}"></div>
+            `;
+            grid.appendChild(card);
+        }
+        updateTTSProgressBar(0, langs.length);
+    }
+
+    function startTTSPolling() {
+        if (ttsPollTimer) clearInterval(ttsPollTimer);
+        ttsPollTimer = setInterval(pollTTSStatus, 2500);
+        pollTTSStatus();
+    }
+
+    async function pollTTSStatus() {
+        if (!ttsSessionId) return;
+        try {
+            const resp = await fetch(`/api/tts/status/${ttsSessionId}`);
+            const data = await resp.json();
+            if (data.error) return;
+
+            let completed = 0, failed = 0, total = Object.keys(data).length;
+
+            for (const [lang, info] of Object.entries(data)) {
+                const card = $(`#tts-progress-${lang}`);
+                const statusEl = $(`#tts-status-text-${lang}`);
+                const actionsEl = $(`#tts-actions-${lang}`);
+                const translatedEl = $(`#tts-translated-${lang}`);
+                if (!card || !statusEl) continue;
+
+                card.classList.remove("processing", "completed", "failed");
+
+                // Show translated text if available
+                if (info.translated_text && translatedEl) {
+                    translatedEl.style.display = "block";
+                    translatedEl.textContent = info.translated_text.length > 100
+                        ? info.translated_text.slice(0, 100) + "..."
+                        : info.translated_text;
+                }
+
+                switch (info.status) {
+                    case "queued":
+                        statusEl.textContent = "В очереди...";
+                        break;
+                    case "translating":
+                        card.classList.add("processing");
+                        statusEl.textContent = "🤖 Переводится...";
+                        break;
+                    case "generating":
+                        card.classList.add("processing");
+                        statusEl.textContent = "🎙️ Озвучивается...";
+                        break;
+                    case "completed":
+                        card.classList.add("completed");
+                        statusEl.textContent = "✓ Готово";
+                        completed++;
+                        if (!actionsEl.hasChildNodes()) {
+                            let buttons = `<a class="btn-download btn-download-primary" href="/api/tts/download/${ttsSessionId}/${lang}" onclick="openOutputFolder('${ttsSessionId}')" download><span>🎵</span> Скачать MP3</a>`;
+                            if (info.has_srt) {
+                                buttons += ` <a class="btn-download" href="/api/tts/transcript/${ttsSessionId}/${lang}" download><span>📝</span> SRT</a>`;
+                            }
+                            buttons += ` <button class="btn-download btn-folder" onclick="openOutputFolder('${ttsSessionId}')" type="button" title="Открыть папку в Проводнике Windows"><span>📂</span> Папка</button>`;
+                            actionsEl.innerHTML = buttons;
+                        }
+                        break;
+                    case "failed":
+                        card.classList.add("failed");
+                        statusEl.textContent = "✕ " + (info.error || "Ошибка");
+                        failed++;
+                        break;
+                }
+            }
+
+            updateTTSProgressBar(completed + failed, total);
+
+            if (completed + failed === total) {
+                clearInterval(ttsPollTimer);
+                ttsPollTimer = null;
+                $("#tts-progress-subtitle").innerHTML = `Завершено: ${completed} готово, ${failed} ошибок &nbsp;&bull;&nbsp; <a href="javascript:void(0)" onclick="openOutputFolder('${ttsSessionId}')" style="color: #10b981; text-decoration: underline; font-weight: 600;">📂 Открыть папку outputs</a>`;
+                const btn = $("#btn-tts-launch");
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">✨</span> Запустить снова';
+                $$(".tts-section.step").forEach(s => s.classList.remove("disabled"));
+                updateTTSSteps();
+            } else {
+                $("#tts-progress-subtitle").textContent = `Обработка: ${completed} из ${total}...`;
+            }
+        } catch (err) {
+            console.error("TTS poll error:", err);
+        }
+    }
+
+    function updateTTSProgressBar(done, total) {
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        $("#tts-progress-bar").style.width = pct + "%";
+        $("#tts-progress-text").textContent = `${done} / ${total}`;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // ─── HYBRID MODE ──────────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════════
+
+    let hybridElKeyValid = false;
+    let hybridOaiKeyValid = false;
+    let hybridFile = null;
+    let hybridSelectedLangs = new Set();
+    let hybridSessionId = null;
+    let hybridPollTimer = null;
+    let hybridVoices = [];
+
+    function initHybridMode() {
+        const savedEl = localStorage.getItem("elevenlabs_api_key");
+        const savedOai = localStorage.getItem("openai_api_key");
+        if (savedEl) $("#hybrid-elevenlabs-key").value = savedEl;
+        if (savedOai) $("#hybrid-openai-key").value = savedOai;
+
+        renderHybridLangsGrid();
+        setupHybridEvents();
+
+        if (savedEl) validateHybridElKey();
+        if (savedOai) validateHybridOaiKey();
+    }
+
+    let hybridEventsSetup = false;
+    function setupHybridEvents() {
+        if (hybridEventsSetup) return;
+        hybridEventsSetup = true;
+
+        $("#btn-validate-hybrid-el").addEventListener("click", validateHybridElKey);
+        $("#btn-validate-hybrid-oai").addEventListener("click", validateHybridOaiKey);
+
+        // File upload
+        const zone = $("#hybrid-upload-zone");
+        const fileInput = $("#hybrid-file-input");
+        zone.addEventListener("click", () => fileInput.click());
+        zone.addEventListener("dragover", e => { e.preventDefault(); zone.classList.add("drag-over"); });
+        zone.addEventListener("dragleave", () => zone.classList.remove("drag-over"));
+        zone.addEventListener("drop", e => {
+            e.preventDefault(); zone.classList.remove("drag-over");
+            if (e.dataTransfer.files.length) setHybridFile(e.dataTransfer.files[0]);
+        });
+        fileInput.addEventListener("change", () => {
+            if (fileInput.files.length) setHybridFile(fileInput.files[0]);
+        });
+        $("#btn-hybrid-remove-file").addEventListener("click", () => {
+            hybridFile = null;
+            $("#hybrid-file-info").classList.add("collapsed");
+            $("#hybrid-upload-zone").classList.remove("collapsed");
+            updateHybridSteps();
+        });
+
+        // Speed
+        const hSpd = $("#hybrid-speed");
+        hSpd.addEventListener("input", () => {
+            const val = parseFloat(hSpd.value);
+            const lbl = $("#hybrid-speed-label");
+            lbl.textContent = val.toFixed(2) + "×";
+            lbl.style.color = val < 0.95 ? "#60a5fa" : val > 1.05 ? "#fbbf24" : "#f59e0b";
+        });
+
+        const hDur = $("#hybrid-target-duration");
+        if (hDur) {
+            hDur.addEventListener("input", () => {
+                const hint = $("#hybrid-duration-hint");
+                if (hint) hint.style.display = hDur.value ? "block" : "none";
+            });
+        }
+
+        // Hybrid Subtitle controls toggle visibility
+        const hybridCreateSubsCheck = $("#hybrid-create-subtitles");
+        if (hybridCreateSubsCheck) {
+            const toggleWrapper = () => {
+                const wrapper = $("#hybrid-subtitle-controls-wrapper");
+                if (wrapper) {
+                    wrapper.style.display = hybridCreateSubsCheck.checked ? "flex" : "none";
+                }
+            };
+            hybridCreateSubsCheck.addEventListener("change", toggleWrapper);
+            toggleWrapper(); // run once initially
+        }
+
+        // Presets
+        $$(".hybrid-preset").forEach(btn => {
+            btn.addEventListener("click", () => applyHybridPreset(parseInt(btn.dataset.count)));
+        });
+
+        // Launch
+        $("#btn-hybrid-launch").addEventListener("click", launchHybrid);
+
+        $("#btn-hybrid-preview-cancel").addEventListener("click", () => {
+            $("#hybrid-step-translation-preview").classList.add("hidden");
+        });
+
+        $("#btn-hybrid-preview-submit").addEventListener("click", () => {
+            const compiled = getCompiledHybridTranslations();
+            launchHybridFinal(compiled, Array.from(hybridSelectedLangs));
+        });
+
+        // Hybrid Voice Settings sliders
+        const hSliders = [
+            { id: "hybrid-stability", label: "val-hybrid-stability", suffix: "%" },
+            { id: "hybrid-similarity", label: "val-hybrid-similarity", suffix: "%" },
+            { id: "hybrid-style", label: "val-hybrid-style", suffix: "%" }
+        ];
+
+        hSliders.forEach(s => {
+            const el = document.getElementById(s.id);
+            if (el) {
+                el.addEventListener("input", () => {
+                    document.getElementById(s.label).textContent = el.value + s.suffix;
+                });
+            }
+        });
+
+        // Hybrid Voice filter events
+        const hyGenFilter = $("#hybrid-gender-filter");
+        if (hyGenFilter) {
+            hyGenFilter.addEventListener("change", () => populateFilteredVoices("hybrid"));
+        }
+        const hyAgeFilter = $("#hybrid-age-filter");
+        if (hyAgeFilter) {
+            hyAgeFilter.addEventListener("change", () => populateFilteredVoices("hybrid"));
+        }
+        const btnHyPreview = $("#btn-hybrid-voice-preview");
+        if (btnHyPreview) {
+            btnHyPreview.addEventListener("click", () => toggleVoicePreview("hybrid"));
+        }
+        const hyVoiceSel = $("#hybrid-voice-select");
+        if (hyVoiceSel) {
+            hyVoiceSel.addEventListener("change", () => {
+                stopActivePreview();
+                updateHybridSteps();
+                updateSpeakersState("hybrid");
+            });
+        }
+
+        const btnHyAddSpeaker = $("#btn-hybrid-add-speaker");
+        if (btnHyAddSpeaker) {
+            btnHyAddSpeaker.addEventListener("click", () => {
+                renderSpeakerRow("hybrid", hybridNextSpeakerId++);
+            });
+        }
+    }
+
+    function setHybridFile(file) {
+        hybridFile = file;
+        hybridFileDuration = null;
+        $("#hybrid-file-name").textContent = file.name;
+        const mb = (file.size / 1024 / 1024).toFixed(1);
+        $("#hybrid-file-size").textContent = mb + " MB";
+        $("#hybrid-file-info").classList.remove("collapsed");
+        $("#hybrid-upload-zone").classList.add("collapsed");
+        $("#hybrid-file-status").textContent = "✓ Файл загружен";
+        $("#hybrid-file-status").className = "step-status valid";
+
+        detectMediaDuration(file, (dur) => {
+            hybridFileDuration = dur;
+            updateHybridSteps();
+        });
+
+        updateHybridSteps();
+    }
+
+    async function validateHybridElKey() {
+        const key = $("#hybrid-elevenlabs-key").value.trim();
+        if (!key) return;
+        const btn = $("#btn-validate-hybrid-el");
+        btn.disabled = true; btn.textContent = "...";
+        try {
+            const resp = await fetch("/api/validate-key", { method: "POST",
+                headers: {"Content-Type": "application/json"}, body: JSON.stringify({api_key: key}) });
+            const data = await resp.json();
+            hybridElKeyValid = !!data.valid;
+            if (hybridElKeyValid) { localStorage.setItem("elevenlabs_api_key", key); loadHybridVoices(key); }
+        } catch { hybridElKeyValid = false; }
+        btn.disabled = false; btn.textContent = "Проверить";
+        updateHybridKeysStatus(); updateHybridSteps();
+    }
+
+    async function validateHybridOaiKey() {
+        const key = $("#hybrid-openai-key").value.trim();
+        if (!key) return;
+        const btn = $("#btn-validate-hybrid-oai");
+        btn.disabled = true; btn.textContent = "...";
+        try {
+            const resp = await fetch("/api/validate-openai-key", { method: "POST",
+                headers: {"Content-Type": "application/json"}, body: JSON.stringify({api_key: key}) });
+            const data = await resp.json();
+            hybridOaiKeyValid = !!data.valid;
+            if (hybridOaiKeyValid) localStorage.setItem("openai_api_key", key);
+        } catch { hybridOaiKeyValid = false; }
+        btn.disabled = false; btn.textContent = "Проверить";
+        updateHybridKeysStatus(); updateHybridSteps();
+    }
+
+    function updateHybridKeysStatus() {
+        const st = $("#hybrid-keys-status");
+        const info = $("#hybrid-keys-info");
+        if (hybridElKeyValid && hybridOaiKeyValid) {
+            st.textContent = "✓ Оба ключа OK"; st.className = "step-status valid";
+            info.classList.remove("collapsed");
+        } else {
+            st.textContent = hybridElKeyValid ? "ElevenLabs ✓" : hybridOaiKeyValid ? "OpenAI ✓" : "";
+            st.className = "step-status"; info.classList.add("collapsed");
+        }
+    }
+
+    async function loadHybridVoices(apiKey) {
+        const sel = $("#hybrid-voice-select");
+        sel.innerHTML = '<option value="">— Загрузка... —</option>';
+        try {
+            const resp = await fetch("/api/voices", { method: "POST",
+                headers: {"Content-Type": "application/json"}, body: JSON.stringify({api_key: apiKey}) });
+            const data = await resp.json();
+            hybridVoices = data.voices || [];
+            
+            // Reset filters to default
+            $("#hybrid-gender-filter").value = "all";
+            $("#hybrid-age-filter").value = "all";
+            
+            populateFilteredVoices("hybrid");
+            renderSpeaker1Row("hybrid");
+            updateSpeakersState("hybrid");
+        } catch { sel.innerHTML = '<option value="">— Ошибка —</option>'; }
+    }
+
+    function renderHybridLangsGrid() {
+        const grid = $("#hybrid-langs-grid");
+        if (!grid) return;
+        if (Object.keys(languages).length === 0) return; // Wait for languages
+        if (grid.querySelectorAll(".lang-item").length > 0) return; // Already rendered
+
+        grid.innerHTML = "";
+        for (const [code, lang] of Object.entries(languages)) {
+            const item = document.createElement("div");
+            item.className = "lang-item";
+            item.dataset.code = code;
+            item.innerHTML = `
+                <div class="lang-checkbox"></div>
+                <span class="lang-flag">${lang.flag}</span>
+                <div class="lang-info-mini">
+                    <span class="lang-name">${lang.name}</span>
+                    <span class="lang-code-tag">${code}</span>
+                </div>
+                <button class="btn-quick-translate" title="Запустить гибрид только для этого языка">🔄</button>
+            `;
+            item.addEventListener("click", (e) => {
+                if (e.target.closest(".btn-quick-translate")) {
+                    e.stopPropagation();
+                    launchSingleHybrid(code);
+                    return;
+                }
+                if (hybridSelectedLangs.has(code)) hybridSelectedLangs.delete(code);
+                else hybridSelectedLangs.add(code);
+                updateHybridLangUI(); updateHybridSteps();
+            });
+            grid.appendChild(item);
+        }
+    }
+
+    async function launchSingleHybrid(code) {
+        if (!hybridElKeyValid || !hybridOaiKeyValid || !hybridFile) {
+            alert("Проверьте ключи и загрузите файл!");
+            return;
+        }
+        hybridSelectedLangs.clear();
+        hybridSelectedLangs.add(code);
+        updateHybridLangUI();
+        await launchHybrid();
+    }
+
+    function applyHybridPreset(count) {
+        hybridSelectedLangs.clear();
+        if (count > 0) Object.keys(languages).slice(0, count).forEach(c => hybridSelectedLangs.add(c));
+        updateHybridLangUI(); updateHybridSteps();
+    }
+
+    function updateHybridLangUI() {
+        $("#hybrid-langs-grid").querySelectorAll(".lang-item").forEach(item => {
+            const sel = hybridSelectedLangs.has(item.dataset.code);
+            item.classList.toggle("selected", sel);
+            item.querySelector(".lang-checkbox").textContent = sel ? "✓" : "";
+        });
+        $("#hybrid-selected-count").textContent = hybridSelectedLangs.size;
+        const st = $("#hybrid-langs-status");
+        if (hybridSelectedLangs.size > 0) { st.textContent = `✓ ${hybridSelectedLangs.size} языков`; st.className = "step-status valid"; }
+        else { st.textContent = ""; st.className = "step-status"; }
+    }
+
+    function updateHybridSteps() {
+        const bothKeys = hybridElKeyValid && hybridOaiKeyValid;
+        const hasFile = !!hybridFile;
+        const hasVoice = !!($("#hybrid-voice-select").value);
+
+        $("#hybrid-step-file").classList.toggle("disabled", !bothKeys);
+        $("#hybrid-step-langs").classList.toggle("disabled", !bothKeys || !hasFile);
+        const canLaunch = bothKeys && hasFile && hasVoice && hybridSelectedLangs.size > 0;
+        $("#hybrid-step-launch").classList.toggle("disabled", !canLaunch);
+
+        if (canLaunch) {
+            $("#hybrid-summary-file").textContent = hybridFile.name;
+            const sv = hybridVoices.find(v => v.voice_id === $("#hybrid-voice-select").value);
+            $("#hybrid-summary-voice").textContent = sv ? sv.name : "—";
+            const lns = Array.from(hybridSelectedLangs).map(c => (languages[c] ? languages[c].flag + " " + languages[c].name : c));
+            $("#hybrid-summary-langs").textContent = lns.join(", ");
+
+            const est = calculateEstimatedCredits("hybrid");
+            const sumEl = $("#hybrid-summary-credits");
+            if (sumEl) sumEl.textContent = `~${est.credits.toLocaleString()} кредитов`;
+            const badgeDetail = $("#hybrid-credits-detail");
+            if (badgeDetail) badgeDetail.textContent = est.text;
+        }
+    }
+
+    let hybridPreviewData = null;
+
+    async function launchHybrid() {
+        if (!hybridElKeyValid || !hybridOaiKeyValid || !hybridFile) {
+            alert("Проверьте ключи и загрузите файл!");
+            return;
+        }
+        if (hybridSelectedLangs.size === 0) {
+            alert("Выберите хотя бы один язык!");
+            return;
+        }
+
+        const previewChecked = $("#hybrid-preview-translation") && $("#hybrid-preview-translation").checked;
+        if (previewChecked) {
+            const btn = $("#btn-hybrid-launch");
+            btn.disabled = true;
+            btn.innerHTML = '<span class="spinner" style="width:18px;height:18px;border-width:2px;"></span> 🎧 Whisper + 🤖 ChatGPT...';
+
+            const fd = new FormData();
+            fd.append("file", hybridFile);
+            fd.append("openai_key", $("#hybrid-openai-key").value.trim());
+            fd.append("languages", Array.from(hybridSelectedLangs).join(","));
+            fd.append("source_lang", $("#hybrid-source-lang").value);
+            fd.append("translation_mode", $("#hybrid-trans-mode").value);
+
+            try {
+                const resp = await fetch("/api/hybrid/translate", { method: "POST", body: fd });
+                const data = await resp.json();
+                if (data.error) {
+                    alert("Ошибка перевода: " + data.error);
+                    btn.disabled = false;
+                    btn.innerHTML = '<span class="btn-launch-icon">🔄</span> Запустить гибридный дубляж';
+                    return;
+                }
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">🔄</span> Запустить гибридный дубляж';
+                showHybridPreview(data);
+            } catch (err) {
+                alert("Ошибка перевода: " + err.message);
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">🔄</span> Запустить гибридный дубляж';
+            }
+            return;
+        }
+
+        await launchHybridFinal(null, Array.from(hybridSelectedLangs));
+    }
+
+    async function launchHybridFinal(customTranslations, languagesList) {
+        const btn = $("#btn-hybrid-launch");
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner" style="width:18px;height:18px;border-width:2px;"></span> Отправка...';
+
+        const fd = new FormData();
+        if (hybridPreviewData && hybridPreviewData.file_path) {
+            fd.append("file_path", hybridPreviewData.file_path);
+        } else {
+            fd.append("file", hybridFile);
+        }
+        fd.append("elevenlabs_key", $("#hybrid-elevenlabs-key").value.trim());
+        fd.append("openai_key", $("#hybrid-openai-key").value.trim());
+        fd.append("languages", languagesList.join(","));
+        fd.append("source_lang", $("#hybrid-source-lang").value);
+        fd.append("translation_mode", $("#hybrid-trans-mode").value);
+        fd.append("voice_id", $("#hybrid-voice-select").value);
+        fd.append("model_id", $("#hybrid-model-select").value);
+        fd.append("stability", parseFloat($("#hybrid-stability").value) / 100);
+        fd.append("similarity", parseFloat($("#hybrid-similarity").value) / 100);
+        fd.append("style", parseFloat($("#hybrid-style").value) / 100);
+        fd.append("use_boost", $("#hybrid-use-boost").checked ? "true" : "false");
+        fd.append("speed", $("#hybrid-speed").value);
+        const dur = $("#hybrid-target-duration").value;
+        if (dur) fd.append("target_duration", dur);
+        fd.append("max_words_per_sub", domHybridMaxWordsSlider ? domHybridMaxWordsSlider.value : "0");
+        fd.append("create_subtitles", $("#hybrid-create-subtitles").checked ? "true" : "false");
+
+        if (customTranslations) {
+            fd.append("translations", JSON.stringify(customTranslations));
+        }
+
+        try {
+            const resp = await fetch("/api/hybrid/start", { method: "POST", body: fd });
+            const data = await resp.json();
+            if (data.error) {
+                alert("Ошибка: " + data.error);
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">🔄</span> Запустить гибридный дубляж';
+                return;
+            }
+            $("#hybrid-step-translation-preview").classList.add("hidden");
+            hybridSessionId = data.session_id;
+            showHybridProgress(data.languages);
+            startHybridPolling();
+        } catch (err) {
+            alert("Ошибка: " + err.message);
+            btn.disabled = false;
+            btn.innerHTML = '<span class="btn-launch-icon">🔄</span> Запустить гибридный дубляж';
+        }
+    }
+
+    function showHybridPreview(data) {
+        const list = $("#hybrid-preview-list");
+        list.innerHTML = "";
+        hybridPreviewData = data;
+
+        for (const [lang, segments] of Object.entries(data.translations)) {
+            const info = languages[lang] || {flag: "🌐", name: lang};
+            const card = document.createElement("div");
+            card.className = "hybrid-preview-card";
+            card.style = "background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; margin-bottom: 10px;";
+            
+            let segmentsHtml = "";
+            segments.forEach((seg, idx) => {
+                const startStr = formatTime(seg.start);
+                const endStr = formatTime(seg.end);
+                
+                let speakerOptions = "";
+                hybridSpeakers.forEach(sp => {
+                    const selected = (seg.voice_id === sp.voiceId || (!seg.voice_id && sp.id === 1)) ? "selected" : "";
+                    speakerOptions += `<option value="${sp.id}" ${selected}>${escapeHtml(sp.name)}</option>`;
+                });
+
+                segmentsHtml += `
+                    <div class="segment-edit-row" style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
+                        <span style="font-size: 0.75rem; color: var(--text-muted); min-width: 90px; text-align: center; background: rgba(0,0,0,0.2); padding: 4px 6px; border-radius: 4px;">${startStr} - ${endStr}</span>
+                        <select class="hybrid-segment-speaker-select" data-lang="${lang}" data-index="${idx}">
+                            ${speakerOptions}
+                        </select>
+                        <input type="text" class="hybrid-segment-input" style="flex: 1; padding: 8px 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: var(--radius-xs); color: var(--text-primary); font-family: var(--font); font-size: 0.82rem;" value="${escapeHtml(seg.text)}" data-lang="${lang}" data-index="${idx}">
+                    </div>
+                `;
+            });
+
+            card.innerHTML = `
+                <div class="hybrid-preview-header" style="padding: 12px 16px; background: rgba(255,255,255,0.04); display: flex; align-items: center; justify-content: space-between; cursor: pointer; border-bottom: 1px solid var(--border);" data-lang="${lang}">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 1.3rem;">${info.flag}</span>
+                        <span style="font-weight: 600; font-size: 0.88rem;">${info.name}</span>
+                        <span style="font-size: 0.75rem; color: var(--text-muted); background: rgba(255,255,255,0.04); padding: 2px 6px; border-radius: 4px;">${segments.length} сегментов</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <button class="btn btn-preset btn-hybrid-preview-voice-single" style="padding: 4px 8px; font-size: 0.75rem;" data-lang="${lang}">Озвучить этот язык</button>
+                        <span class="collapse-arrow" id="hybrid-arrow-${lang}" style="transition: transform 0.2s;">▼</span>
+                    </div>
+                </div>
+                <div class="hybrid-preview-content" id="hybrid-content-${lang}" style="padding: 14px; display: none; flex-direction: column; gap: 10px;">
+                    ${segmentsHtml}
+                </div>
+            `;
+
+            // Toggle collapse
+            const header = card.querySelector(".hybrid-preview-header");
+            header.addEventListener("click", (e) => {
+                if (e.target.closest(".btn-hybrid-preview-voice-single")) return;
+                const content = card.querySelector(".hybrid-preview-content");
+                const arrow = card.querySelector(".collapse-arrow");
+                const isHidden = content.style.display === "none";
+                content.style.display = isHidden ? "flex" : "none";
+                arrow.style.transform = isHidden ? "rotate(180deg)" : "rotate(0deg)";
+            });
+
+            // Add listener for individual voicing
+            card.querySelector(".btn-hybrid-preview-voice-single").addEventListener("click", () => {
+                const lang = header.dataset.lang;
+                const compiledTranslations = getCompiledHybridTranslations(lang);
+                launchHybridFinal(compiledTranslations, [lang]);
+            });
+
+            list.appendChild(card);
+        }
+
+        $("#hybrid-step-translation-preview").classList.remove("hidden");
+        $("#hybrid-step-translation-preview").scrollIntoView({behavior: "smooth"});
+    }
+
+    function getCompiledHybridTranslations(targetLang) {
+        const list = $("#hybrid-preview-list");
+        const result = {};
+
+        // Get the languages to compile
+        const langs = targetLang ? [targetLang] : Array.from(hybridSelectedLangs);
+
+        for (const lang of langs) {
+            const segments = JSON.parse(JSON.stringify(hybridPreviewData.translations[lang]));
+            const inputs = list.querySelectorAll(`input[data-lang="${lang}"]`);
+            inputs.forEach(input => {
+                const idx = parseInt(input.dataset.index);
+                segments[idx].text = input.value.trim();
+                
+                const row = input.closest(".segment-edit-row");
+                const spSel = row.querySelector(".hybrid-segment-speaker-select");
+                if (spSel) {
+                    const spId = parseInt(spSel.value);
+                    const speaker = hybridSpeakers.find(sp => sp.id === spId);
+                    if (speaker) {
+                        segments[idx].voice_id = speaker.voiceId;
+                    }
+                }
+            });
+            result[lang] = segments;
+        }
+        return result;
+    }
+
+    function formatTime(secs) {
+        const m = Math.floor(secs / 60);
+        const s = Math.floor(secs % 60);
+        const ms = Math.round((secs % 1) * 100);
+        return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}.${ms.toString().padStart(2, '0')}`;
+    }
+
+    function escapeHtml(str) {
+        return str
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#039;");
+    }
+
+    function showHybridProgress(langs) {
+        $$(".hybrid-section.step").forEach(s => s.classList.add("disabled"));
+        const pe = $("#hybrid-step-progress");
+        pe.classList.remove("hidden"); pe.scrollIntoView({behavior: "smooth"});
+
+        const grid = $("#hybrid-progress-grid"); grid.innerHTML = "";
+        for (const lang of langs) {
+            const info = languages[lang] || {flag: "🌐", name: lang};
+            const card = document.createElement("div");
+            card.className = "progress-card"; card.id = `hybrid-progress-${lang}`;
+            card.innerHTML = `
+                <div class="progress-card-top">
+                    <div class="progress-lang-row">
+                        <span class="progress-code-badge">${lang.toUpperCase()}</span>
+                        <span class="progress-lang-name">${info.name}</span>
+                    </div>
+                    <span class="progress-status-badge" id="hybrid-status-${lang}">В очереди...</span>
+                </div>
+                <div class="progress-actions" id="hybrid-actions-${lang}"></div>`;
+            grid.appendChild(card);
+        }
+        updateHybridBar(0, langs.length);
+    }
+
+    function startHybridPolling() {
+        if (hybridPollTimer) clearInterval(hybridPollTimer);
+        hybridPollTimer = setInterval(pollHybridStatus, 3000);
+        pollHybridStatus();
+    }
+
+    async function pollHybridStatus() {
+        if (!hybridSessionId) return;
+        try {
+            const resp = await fetch(`/api/hybrid/status/${hybridSessionId}`);
+            const data = await resp.json();
+            if (data.error) return;
+
+            const meta = data._meta || {};
+            let completed = 0, failed = 0, total = 0;
+
+            for (const [key, info] of Object.entries(data)) {
+                if (key === "_meta") continue;
+                total++;
+                const card = $(`#hybrid-progress-${key}`);
+                const st = $(`#hybrid-status-${key}`);
+                const acts = $(`#hybrid-actions-${key}`);
+                if (!card || !st) continue;
+
+                card.classList.remove("processing", "completed", "failed");
+
+                switch (info.status) {
+                    case "queued":
+                        st.textContent = meta.status === "transcribing" ? "🎧 Whisper транскрибирует..." : "В очереди...";
+                        if (meta.status === "transcribing") card.classList.add("processing");
+                        break;
+                    case "translating":
+                        card.classList.add("processing");
+                        st.textContent = `🤖 Переводится... (${info.segments_count} сегм.)`;
+                        break;
+                    case "generating":
+                        card.classList.add("processing");
+                        st.textContent = `🎙️ Озвучивается... (${info.segments_count} сегм.)`;
+                        break;
+                    case "completed":
+                        card.classList.add("completed");
+                        st.textContent = "✓ Готово";
+                        completed++;
+                        if (!acts.hasChildNodes()) {
+                            let buttons = `<a class="btn-download btn-download-primary" href="/api/hybrid/download/${hybridSessionId}/${key}" onclick="openOutputFolder('${hybridSessionId}')" download><span>🎵</span> Скачать MP3</a>`;
+                            if (info.has_srt) {
+                                buttons += ` <a class="btn-download" href="/api/hybrid/transcript/${hybridSessionId}/${key}" download><span>📝</span> SRT</a>`;
+                            }
+                            buttons += ` <button class="btn-download btn-folder" onclick="openOutputFolder('${hybridSessionId}')" type="button" title="Открыть папку в Проводнике Windows"><span>📂</span> Папка</button>`;
+                            acts.innerHTML = buttons;
+                        }
+                        break;
+                    case "failed":
+                        card.classList.add("failed");
+                        st.textContent = "✕ " + (info.error || "Ошибка");
+                        failed++;
+                        break;
+                }
+            }
+
+            updateHybridBar(completed + failed, total);
+
+            if (completed + failed === total && total > 0) {
+                clearInterval(hybridPollTimer); hybridPollTimer = null;
+                $("#hybrid-progress-subtitle").innerHTML = `Завершено: ${completed} готово, ${failed} ошибок &nbsp;&bull;&nbsp; <a href="javascript:void(0)" onclick="openOutputFolder('${hybridSessionId}')" style="color: #f59e0b; text-decoration: underline; font-weight: 600;">📂 Открыть папку outputs</a>`;
+                const btn = $("#btn-hybrid-launch");
+                btn.disabled = false;
+                btn.innerHTML = '<span class="btn-launch-icon">🔄</span> Запустить снова';
+                $$(".hybrid-section.step").forEach(s => s.classList.remove("disabled"));
+                updateHybridSteps();
+            } else {
+                $("#hybrid-progress-subtitle").textContent = meta.status === "transcribing"
+                    ? "🎧 Транскрипция через Whisper..."
+                    : `Обработка: ${completed} из ${total}...`;
+            }
+        } catch (err) { console.error("Hybrid poll error:", err); }
+    }
+
+    function updateHybridBar(done, total) {
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        $("#hybrid-progress-bar").style.width = pct + "%";
+        $("#hybrid-progress-text").textContent = `${done} / ${total}`;
+    }
+
+    // ─── Voice Previews and Filtering Helpers ───────────────────
+    function populateFilteredVoices(mode) {
+        const voices = mode === "tts" ? ttsVoices : hybridVoices;
+        const sel = $(`#${mode}-voice-select`);
+        const genderVal = $(`#${mode}-gender-filter`).value; // "all", "male", "female"
+        const ageVal = $(`#${mode}-age-filter`).value; // "all", "young", "middle_aged", "old"
+
+        const currentSelection = sel.value;
+
+        // Filter voices
+        const filtered = voices.filter(v => {
+            const labels = v.labels || {};
+            
+            // Gender match
+            if (genderVal !== "all") {
+                const gender = (labels.gender || "").toLowerCase();
+                if (gender !== genderVal) return false;
+            }
+
+            // Age match
+            if (ageVal !== "all") {
+                const age = (labels.age || "").toLowerCase();
+                if (ageVal === "young" && !age.includes("young")) return false;
+                if (ageVal === "middle_aged" && !age.includes("middle") && !age.includes("mid")) return false;
+                if (ageVal === "old" && !age.includes("old") && !age.includes("senior")) return false;
+            }
+
+            return true;
+        });
+
+        // Repopulate
+        sel.innerHTML = filtered.length > 0
+            ? `<option value="">— Выберите голос (${filtered.length}) —</option>`
+            : '<option value="">— Нет подходящих голосов —</option>';
+
+        for (const v of filtered) {
+            const cat = v.category ? ` (${v.category})` : "";
+            sel.innerHTML += `<option value="${v.voice_id}">${v.name}${cat}</option>`;
+        }
+
+        // Restore selection if it still exists in the filtered list
+        if (filtered.some(v => v.voice_id === currentSelection)) {
+            sel.value = currentSelection;
+        } else {
+            sel.value = "";
+        }
+        
+        // Update steps after repopulating voice select
+        if (mode === "tts") {
+            updateTTSSteps();
+        } else {
+            updateHybridSteps();
+        }
+    }
+
+    function toggleVoicePreview(mode) {
+        const sel = $(`#${mode}-voice-select`);
+        const btn = $(`#btn-${mode}-voice-preview`);
+        const voiceId = sel.value;
+
+        if (!voiceId) {
+            alert("Выберите голос из списка, чтобы прослушать!");
+            return;
+        }
+
+        const voices = mode === "tts" ? ttsVoices : hybridVoices;
+        const voice = voices.find(v => v.voice_id === voiceId);
+
+        if (!voice || !voice.preview_url) {
+            alert("Для этого голоса нет аудио-превью!");
+            return;
+        }
+
+        // If the same preview is playing, stop it
+        if (activePreviewAudio && activePreviewButton === btn) {
+            stopActivePreview();
+            return;
+        }
+
+        // If another preview is playing, stop it first
+        if (activePreviewAudio) {
+            stopActivePreview();
+        }
+
+        // Start new audio
+        btn.textContent = "⏹️";
+        btn.title = "Остановить";
+        btn.classList.add("pulse");
+
+        activePreviewButton = btn;
+        activePreviewAudio = new Audio(voice.preview_url);
+        
+        activePreviewAudio.play().catch(err => {
+            console.error("Audio playback error:", err);
+            stopActivePreview();
+        });
+
+        activePreviewAudio.onended = () => {
+            stopActivePreview();
+        };
+    }
+
+    // ─── Speaker Manager Helpers ───────────────────────────────
+    let ttsNextSpeakerId = 2;
+    let hybridNextSpeakerId = 2;
+    let ttsSpeakers = [];
+    let hybridSpeakers = [];
+
+    function renderSpeaker1Row(mode) {
+        const list = $(`#${mode}-speakers-list`);
+        if (!list) return;
+        
+        let s1Row = list.querySelector(`.speaker-row[data-speaker-id="1"]`);
+        if (!s1Row) {
+            s1Row = document.createElement("div");
+            s1Row.className = "speaker-row";
+            s1Row.dataset.speakerId = "1";
+            s1Row.style.gridTemplateColumns = "140px 1fr";
+            s1Row.innerHTML = `
+                <span style="font-weight:700; font-size:0.85rem; color:var(--accent-light);">Спикер 1</span>
+                <span style="color:var(--text-muted); font-size:0.8rem;">(Основной голос, выбранный выше)</span>
+            `;
+            list.appendChild(s1Row);
+        }
+    }
+
+    function renderSpeakerRow(mode, speakerId, name = "") {
+        const list = $(`#${mode}-speakers-list`);
+        if (!list) return;
+
+        const rowName = name || `Спикер ${speakerId}`;
+        const row = document.createElement("div");
+        row.className = "speaker-row";
+        row.dataset.speakerId = speakerId;
+        row.innerHTML = `
+            <input type="text" class="speaker-name-input" value="${rowName}" style="font-weight:600; color:var(--text-primary);">
+            <select class="speaker-gender-filter" style="font-size: 0.75rem; padding: 2px 4px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); cursor: pointer;">
+                <option value="all">Пол: Все</option>
+                <option value="male">Мужской</option>
+                <option value="female">Женский</option>
+            </select>
+            <select class="speaker-age-filter" style="font-size: 0.75rem; padding: 2px 4px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); cursor: pointer;">
+                <option value="all">Возраст: Все</option>
+                <option value="young">Молодой</option>
+                <option value="middle_aged">Средний</option>
+                <option value="old">Пожилой</option>
+            </select>
+            <select class="speaker-select" style="padding: 6px 10px; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-xs); color: var(--text-primary); font-family: var(--font); font-size: 0.82rem; outline: none; cursor: pointer;"></select>
+            <button class="btn btn-preset btn-speaker-preview" style="padding:0; min-width:34px; height:34px;" type="button">🔊</button>
+            <button class="btn btn-preset btn-speaker-delete" style="padding:0; min-width:34px; height:34px;" type="button">❌</button>
+        `;
+
+        const voiceSelect = row.querySelector(".speaker-select");
+        const genFilter = row.querySelector(".speaker-gender-filter");
+        const ageFilter = row.querySelector(".speaker-age-filter");
+        
+        function populateRowVoices() {
+            const voicesList = mode === "tts" ? ttsVoices : hybridVoices;
+            const currentSelection = voiceSelect.value;
+            voiceSelect.innerHTML = "";
+            
+            const filtered = voicesList.filter(v => {
+                if (genFilter.value !== "all" && v.labels && v.labels.gender !== genFilter.value) return false;
+                if (ageFilter.value !== "all" && v.labels && v.labels.age !== ageFilter.value) return false;
+                return true;
+            });
+            
+            filtered.forEach(v => {
+                const cat = v.category ? ` [${v.category}]` : "";
+                const opt = document.createElement("option");
+                opt.value = v.voice_id;
+                opt.textContent = `${v.name}${cat}`;
+                voiceSelect.appendChild(opt);
+            });
+            
+            if (filtered.some(v => v.voice_id === currentSelection)) {
+                voiceSelect.value = currentSelection;
+            }
+        }
+
+        genFilter.addEventListener("change", populateRowVoices);
+        ageFilter.addEventListener("change", populateRowVoices);
+        
+        populateRowVoices();
+
+        row.querySelector(".btn-speaker-delete").addEventListener("click", () => {
+            row.remove();
+            updateSpeakersState(mode);
+        });
+
+        row.querySelector(".speaker-name-input").addEventListener("input", () => {
+            updateSpeakersState(mode);
+        });
+
+        row.querySelector(".btn-speaker-preview").addEventListener("click", () => {
+            const voiceId = voiceSelect.value;
+            if (!voiceId) return;
+            
+            const btn = row.querySelector(".btn-speaker-preview");
+            const voicesList = mode === "tts" ? ttsVoices : hybridVoices;
+            const voice = voicesList.find(v => v.voice_id === voiceId);
+            
+            if (!voice || !voice.preview_url) {
+                alert("Превью недоступно для этого голоса.");
+                return;
+            }
+
+            if (activePreviewAudio && activePreviewButton === btn) {
+                stopActivePreview();
+                return;
+            }
+
+            stopActivePreview();
+            
+            btn.classList.add("pulse");
+            activePreviewButton = btn;
+            activePreviewAudio = new Audio(voice.preview_url);
+            activePreviewAudio.play();
+            
+            activePreviewAudio.onended = () => {
+                btn.classList.remove("pulse");
+                activePreviewAudio = null;
+                activePreviewButton = null;
+            };
+        });
+
+        list.appendChild(row);
+        updateSpeakersState(mode);
+    }
+
+    function updateSpeakersState(mode) {
+        const list = $(`#${mode}-speakers-list`);
+        if (!list) return;
+
+        const speakers = [];
+        
+        const mainVoiceSelect = $(`#${mode}-voice-select`);
+        const mainVoiceId = mainVoiceSelect ? mainVoiceSelect.value : "";
+        speakers.push({
+            id: 1,
+            name: "Спикер 1",
+            voiceId: mainVoiceId
+        });
+
+        const rows = list.querySelectorAll(".speaker-row");
+        rows.forEach(row => {
+            const id = parseInt(row.dataset.speakerId);
+            if (id === 1) return;
+            const nameInput = row.querySelector(".speaker-name-input");
+            const voiceSelect = row.querySelector(".speaker-select");
+            speakers.push({
+                id: id,
+                name: nameInput.value.trim() || `Спикер ${id}`,
+                voiceId: voiceSelect.value
+            });
+        });
+
+        if (mode === "tts") {
+            ttsSpeakers = speakers;
+        } else {
+            hybridSpeakers = speakers;
+            updateHybridSegmentsSpeakerDropdowns();
+        }
+    }
+
+    function getSpeakerVoicesMap(mode) {
+        const speakers = mode === "tts" ? ttsSpeakers : hybridSpeakers;
+        const map = {};
+        speakers.forEach(sp => {
+            if (sp.name && sp.voiceId) {
+                map[sp.name] = sp.voiceId;
+            }
+        });
+        return map;
+    }
+
+    function updateHybridSegmentsSpeakerDropdowns() {
+        const list = $("#hybrid-preview-list");
+        if (!list) return;
+
+        const dropdowns = list.querySelectorAll(".hybrid-segment-speaker-select");
+        dropdowns.forEach(spSel => {
+            const currentVal = spSel.value;
+            spSel.innerHTML = "";
+            
+            hybridSpeakers.forEach(sp => {
+                const opt = document.createElement("option");
+                opt.value = sp.id;
+                opt.textContent = sp.name;
+                if (sp.id.toString() === currentVal) {
+                    opt.selected = true;
+                }
+                spSel.appendChild(opt);
+            });
+        });
+    }
+
+    function parseTtsSpeakersFromScript(scriptText) {
+        const paragraphs = scriptText.split("\n").map(p => p.trim()).filter(p => p.length > 0);
+        const result = [];
+        let lastSpeakerId = 1;
+
+        paragraphs.forEach(para => {
+            const match = para.match(/^\[?([^\]:]+)\]?:\s*(.*)/) || para.match(/^\[([^\]]+)\]\s*(.*)/);
+            if (match) {
+                const label = match[1].trim();
+                const speaker = ttsSpeakers.find(sp => sp.name.toLowerCase() === label.toLowerCase());
+                if (speaker) {
+                    lastSpeakerId = speaker.id;
+                }
+            }
+            result.push(lastSpeakerId);
+        });
+        return result;
+    }
+
+    function cleanTtsScript(scriptText) {
+        const paragraphs = scriptText.split("\n").map(p => p.trim()).filter(p => p.length > 0);
+        const cleaned = paragraphs.map(para => {
+            const match = para.match(/^\[?([^\]:]+)\]?:\s*(.*)/) || para.match(/^\[([^\]]+)\]\s*(.*)/);
+            if (match) {
+                const label = match[1].trim();
+                const isSpeaker = ttsSpeakers.some(sp => sp.name.toLowerCase() === label.toLowerCase());
+                if (isSpeaker) {
+                    return match[2].trim();
+                }
+            }
+            return para;
+        });
+        return cleaned.join("\n\n");
+    }
+
+    function stopActivePreview() {
+        if (activePreviewAudio) {
+            activePreviewAudio.pause();
+            activePreviewAudio = null;
+        }
+        if (activePreviewButton) {
+            activePreviewButton.textContent = "🔊";
+            activePreviewButton.title = "Прослушать голос";
+            activePreviewButton.classList.remove("pulse");
+            activePreviewButton = null;
+        }
+    }
+
+})();

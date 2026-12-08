@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ElevenLabs Dubbing & Audio Translator — 24 Языка (v4 Pro)</title>
+    <meta name="description" content="Автоматический дубляж аудио и видео на 24 языка через ElevenLabs API с поддержкой Eleven v4 и Dubbing v2">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <!-- ─── Header ──────────────────────────────────────────── -->
+    <header class="app-header">
+        <div class="header-inner">
+            <div class="logo">
+                <div class="logo-icon">🎙️</div>
+                <div>
+                    <h1>ElevenLabs Dubbing <span style="font-size: 0.6em; background: linear-gradient(135deg, #3b82f6, #8b5cf6); padding: 2px 8px; border-radius: 6px; vertical-align: middle; font-weight: 800; color: #fff;">v3.5 Pro</span></h1>
+                    <p class="subtitle">Дубляж и озвучка на 24 языка с новейшими моделями Eleven v4 & Dubbing v2</p>
+                </div>
+            </div>
+            <div class="mode-toggle" id="mode-toggle">
+                <button class="mode-btn active" data-mode="dubbing" id="mode-btn-dubbing">
+                    <span>🎬</span> Дубляж
+                </button>
+                <button class="mode-btn" data-mode="tts" id="mode-btn-tts">
+                    <span>📝</span> Текст → Озвучка
+                </button>
+                <button class="mode-btn" data-mode="hybrid" id="mode-btn-hybrid">
+                    <span>🔄</span> Гибрид
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="container">
+        <!-- ─── Export Settings ──────────────────────────────── -->
+        <section class="card step" id="step-export-dir" style="margin-bottom: 20px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding: 14px 20px; background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: 12px;">
+                <div style="display: flex; align-items: center; gap: 12px; min-width: 250px;">
+                    <span style="font-size: 1.4rem; filter: drop-shadow(0 0 5px rgba(59, 130, 246, 0.4));">📂</span>
+                    <div>
+                        <div style="font-size: 0.92rem; font-weight: 700; color: #fff;">Папка экспорта перевода</div>
+                        <div style="font-size: 0.76rem; color: rgba(255,255,255,0.45);">Копирует и переименовывает файлы под коды языков (ru.mp3, en.mp3 и т.д.)</div>
+                    </div>
+                </div>
+                <div style="flex: 1; min-width: 320px;">
+                    <input type="text" id="export-folder-input" placeholder="Например: E:\AE_projects\MyVideoProject\Translation" style="width: 100%; padding: 10px 14px; background: rgba(0,0,0,0.25); border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); font-family: inherit; font-size: 0.85rem; outline: none; transition: border-color 0.2s;" onchange="localStorage.setItem('export_folder_path', this.value.trim())">
+                </div>
+            </div>
+        </section>
+        <!-- ─── Step 1: API Key ───────────────────────────────── -->
+        <section class="card step" id="step-api">
+            <div class="step-header">
+                <div class="step-number">1</div>
+                <div>
+                    <h2>API-ключ ElevenLabs</h2>
+                    <p class="step-desc">Вставьте ваш ключ для доступа к Dubbing API</p>
+                </div>
+                <div class="step-status" id="api-status"></div>
+            </div>
+
+            <div class="step-body">
+                <div class="api-input-row">
+                    <div class="input-wrapper">
+                        <input type="password" id="api-key-input" placeholder="xi-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off">
+                        <button class="btn-icon" id="toggle-key-visibility" title="Показать/скрыть ключ">👁️</button>
+                    </div>
+                    <button class="btn btn-primary" id="btn-validate-key">Проверить</button>
+                </div>
+
+                <div class="api-info collapsed" id="api-info">
+                    <div class="info-row">
+                        <span class="info-label">Подписка:</span>
+                        <span class="info-value" id="api-tier">—</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label">Символы:</span>
+                        <span class="info-value" id="api-chars">—</span>
+                    </div>
+                </div>
+
+                <details class="help-details">
+                    <summary>🔑 Где взять API-ключ?</summary>
+                    <div class="help-content">
+                        <ol>
+                            <li>Зарегистрируйтесь на <a href="https://elevenlabs.io" target="_blank">elevenlabs.io</a></li>
+                            <li>Перейдите в <strong>Profile → API Keys</strong> (<a href="https://elevenlabs.io/app/settings/api-keys" target="_blank">прямая ссылка</a>)</li>
+                            <li>Нажмите <strong>Create API Key</strong> и скопируйте</li>
+                            <li>Для дубляжа нужна подписка <strong>Creator</strong>, <strong>Pro</strong> или <strong>Scale</strong></li>
+                        </ol>
+                    </div>
+                </details>
+            </div>
+        </section>
+
+        <!-- ─── Step 2: File Upload ──────────────────────────── -->
+        <section class="card step disabled" id="step-file">
+            <div class="step-header">
+                <div class="step-number">2</div>
+                <div>
+                    <h2>Исходный файл</h2>
+                    <p class="step-desc">Загрузите аудио или видео на английском языке</p>
+                </div>
+                <div class="step-status" id="file-status"></div>
+            </div>
+
+            <div class="step-body">
+                <div class="upload-tip" style="display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; margin-bottom: 14px; background: rgba(255, 193, 7, 0.08); border: 1px solid rgba(255, 193, 7, 0.25); border-radius: 10px; font-size: 13px; line-height: 1.5; color: rgba(255,255,255,0.85);">
+                    <span style="font-size: 18px; flex-shrink: 0;">💡</span>
+                    <span><strong>Совет:</strong> для лучшего результата загружайте чистый войсовер — без фоновой музыки и посторонних звуков. Так ИИ точнее распознает и переведёт речь.</span>
+                </div>
+                <div class="upload-zone" id="upload-zone">
+                    <div class="upload-icon">📁</div>
+                    <p class="upload-text">Перетащите файл сюда или <span class="link">выберите</span></p>
+                    <p class="upload-hint">MP3, MP4, WAV, M4A, WebM, OGG</p>
+                    <input type="file" id="file-input" accept=".mp3,.mp4,.wav,.m4a,.webm,.ogg" hidden>
+                </div>
+                <div class="file-info collapsed" id="file-info">
+                    <div class="file-card">
+                        <span class="file-icon">🎵</span>
+                        <div class="file-details">
+                            <span class="file-name" id="file-name">—</span>
+                            <span class="file-size" id="file-size">—</span>
+                        </div>
+                        <button class="btn-icon btn-remove-file" id="btn-remove-file" title="Удалить файл">✕</button>
+                    </div>
+                </div>
+
+                <div class="source-settings">
+                    <div class="setting-row">
+                        <label for="source-lang">Язык оригинала:</label>
+                        <select id="source-lang">
+                            <option value="en" selected>🇬🇧 Английский</option>
+                            <option value="auto">🔍 Автоопределение</option>
+                            <option value="fr">🇫🇷 Французский</option>
+                            <option value="de">🇩🇪 Немецкий</option>
+                            <option value="es">🇪🇸 Испанский</option>
+                            <option value="it">🇮🇹 Итальянский</option>
+                            <option value="tr">🇹🇷 Турецкий</option>
+                            <option value="pl">🇵🇱 Польский</option>
+                            <option value="ru">🇷🇺 Русский</option>
+                            <option value="uk">🇺🇦 Украинский</option>
+                            <option value="pt">🇵🇹 Португальский</option>
+                            <option value="ja">🇯🇵 Японский</option>
+                            <option value="zh">🇨🇳 Китайский</option>
+                            <option value="ko">🇰🇷 Корейский</option>
+                            <option value="hi">🇮🇳 Хинди</option>
+                            <option value="ar">🇸🇦 Арабский</option>
+                            <option value="nl">🇳🇱 Нидерландский</option>
+                            <option value="id">🇮🇩 Индонезийский</option>
+                            <option value="vi">🇻🇳 Вьетнамский</option>
+                            <option value="sv">🇸🇪 Шведский</option>
+                            <option value="cs">🇨🇿 Чешский</option>
+                            <option value="el">🇬🇷 Греческий</option>
+                            <option value="he">🇮🇱 Иврит</option>
+                            <option value="ro">🇷🇴 Румынский</option>
+                            <option value="th">🇹🇭 Тайский</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <label for="num-speakers">Кол-во спикеров:</label>
+                        <select id="num-speakers">
+                            <option value="0" selected>Автоопределение</option>
+                            <option value="1">1</option>
+                            <option value="2">2</option>
+                            <option value="3">3</option>
+                            <option value="4">4</option>
+                            <option value="5">5</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Dubbing Engine / Version Selection with v2 / v1 choice -->
+                <div style="margin-top:16px;">
+                    <label style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;">
+                        <span>🚀 Модель дубляжа</span>
+                        <span id="dubbing-badge-tag" style="font-size: 10px; font-weight: 700; background: rgba(59,130,246,0.2); color: #93c5fd; padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(59,130,246,0.3);">Dubbing v2 Alpha</span>
+                    </label>
+                    <select id="dubbing-version-select" class="tts-voice-select" style="background: rgba(96,165,250,0.05); border-color: rgba(96,165,250,0.3);">
+                        <option value="v2" selected>🔥 Dubbing v2 Alpha (Флагман: живые эмоции, интонация и авто-клонирование)</option>
+                        <option value="v1">⚡ Dubbing v1 (Стандартная модель / Экономичный режим)</option>
+                    </select>
+                </div>
+
+                <div id="dubbing-v2-banner" style="margin-top:10px; padding: 10px 14px; background: rgba(96,165,250,0.06); border: 1px solid rgba(96,165,250,0.2); border-radius: 10px; display: flex; align-items: center; gap: 12px;">
+                    <div id="dubbing-banner-icon" style="width: 36px; height: 36px; border-radius: 8px; background: linear-gradient(135deg, #1e3a8a, #3b82f6); display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 14px; color: #fff; flex-shrink: 0; box-shadow: 0 4px 12px rgba(59,130,246,0.3);">
+                        V2
+                    </div>
+                    <div style="flex: 1;">
+                        <div id="dubbing-banner-title" style="font-size: 12px; font-weight: 700; color: #fff;">Powered by the new Dubbing v2 alpha model</div>
+                        <div id="dubbing-banner-desc" style="font-size: 11px; color: rgba(255,255,255,0.6); margin-top: 2px; line-height: 1.35;">
+                            Новейшая модель дубляжа: сохраняет живые эмоции, интонацию и актерскую подачу с автоклонированием голоса и синхронизацией.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dubbing v2 Cloning Strength -->
+                <div id="dubbing-cloning-strength-row" style="margin-top: 10px; display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: rgba(96,165,250,0.04); border: 1px solid rgba(96,165,250,0.15); border-radius: 8px;">
+                    <label style="font-size: 13px; color: rgba(255,255,255,0.8); min-width: 170px;" title="0 = естественный акцент языка перевода, 10 = максимальная схожесть с голосом оригинала">Сила клонирования голоса:</label>
+                    <input type="range" id="cloning-strength" min="0" max="10" step="0.5" value="7.0" style="flex: 1; accent-color: #3b82f6; cursor: pointer;">
+                    <span id="cloning-strength-val" style="font-size: 13px; font-weight: 700; color: #60a5fa; min-width: 45px; text-align: center;">7.0</span>
+                </div>
+
+                <div class="extended-settings" style="margin-top: 15px; display: flex; flex-direction: column; gap: 10px; padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px;">
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer;" title="Полностью удаляет музыку, шумы и старые голоса, оставляя только новый перевод">
+                        <input type="checkbox" id="drop-bg-audio" style="width: 16px; height: 16px;">
+                        <span>🎙️ Удалить фоновый шум (оставить только голос)</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer;" title="Возвращает видео в наилучшем доступном качестве">
+                        <input type="checkbox" id="highest-res" checked style="width: 16px; height: 16px;">
+                        <span>📺 Использовать максимальное разрешение видео</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer;" title="Использовать чистый студийный голос из библиотеки вместо клонирования голоса спикера">
+                        <input type="checkbox" id="disable-voice-cloning" style="width: 16px; height: 16px;">
+                        <span>🎭 Стандартный голос (без клонирования оригинала)</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer;" title="Цензурировать ненормативную лексику [BETA]">
+                        <input type="checkbox" id="use-profanity-filter" style="width: 16px; height: 16px;">
+                        <span>🛡️ Фильтр ненормативной лексики</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer;" title="Создавать файлы субтитров (.srt) для каждого языка">
+                        <input type="checkbox" id="create-subtitles" checked style="width: 16px; height: 16px;">
+                        <span>📄 Создавать субтитры (SRT)</span>
+                    </label>
+                </div>
+
+                <!-- Subtitle segmentation settings -->
+                <div class="subtitle-settings" style="margin-top: 15px; padding: 14px; background: rgba(255,255,255,0.05); border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px;">
+                        <span style="font-size: 18px;">📝</span>
+                        <div>
+                            <div style="font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.95);">Динамические субтитры</div>
+                            <div style="font-size: 12px; color: rgba(255,255,255,0.5);">Разбивка SRT на короткие фразы для динамичного отображения</div>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 12px;">
+                        <label style="font-size: 13px; color: rgba(255,255,255,0.7); white-space: nowrap; min-width: 120px;">Слов в субтитре:</label>
+                        <input type="range" id="max-words-per-sub" min="0" max="8" value="0" step="1"
+                               style="flex: 1; accent-color: #a78bfa; cursor: pointer;">
+                        <span id="words-per-sub-label"
+                              style="font-size: 13px; font-weight: 600; min-width: 90px; text-align: center;
+                                     padding: 4px 10px; border-radius: 6px;
+                                     background: rgba(167,139,250,0.15); color: #a78bfa;">
+                            Оригинал
+                        </span>
+                    </div>
+
+                    <div id="subtitle-preview" style="margin-top: 10px; padding: 10px 12px; border-radius: 6px;
+                         background: rgba(0,0,0,0.3); font-family: monospace; font-size: 12px; line-height: 1.6;
+                         color: rgba(255,255,255,0.6); display: none;">
+                        <div style="color: rgba(255,255,255,0.35); margin-bottom: 4px;">Предпросмотр (пример):</div>
+                        <div id="subtitle-preview-text"></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ─── Step 3: Languages ─────────────────────────────── -->
+        <section class="card step disabled" id="step-langs">
+            <div class="step-header">
+                <div class="step-number">3</div>
+                <div>
+                    <h2>Языки перевода</h2>
+                    <p class="step-desc">Выберите на какие языки перевести</p>
+                </div>
+                <div class="step-status" id="langs-status"></div>
+            </div>
+
+            <div class="step-body">
+                <div class="presets-row">
+                    <button class="btn btn-preset" data-count="all">Все (<span id="total-langs-count">24</span>)</button>
+                    <button class="btn btn-preset" data-count="10">Топ-10</button>
+                    <button class="btn btn-preset" data-count="5">Топ-5</button>
+                    <button class="btn btn-preset" data-count="0">Снять все</button>
+                    <span class="lang-counter"><span id="selected-count">0</span> / <span id="total-langs-display">24</span></span>
+                </div>
+
+                <div class="langs-grid" id="langs-grid">
+                    <!-- Языки генерируются через JS -->
+                </div>
+            </div>
+        </section>
+
+        <!-- ─── Step 4: Launch ────────────────────────────────── -->
+        <section class="card step disabled" id="step-launch">
+            <div class="step-header">
+                <div class="step-number">4</div>
+                <div>
+                    <h2>Запуск дубляжа</h2>
+                    <p class="step-desc">Начните процесс перевода</p>
+                </div>
+            </div>
+
+            <div class="step-body">
+                <div class="launch-summary" id="launch-summary">
+                    <div class="summary-item">
+                        <span class="summary-label">Файл:</span>
+                        <span class="summary-value" id="summary-file">—</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="summary-label">Языки:</span>
+                        <span class="summary-value" id="summary-langs">—</span>
+                    </div>
+                </div>
+
+                <!-- Quick Translation Buttons -->
+                <div class="quick-langs-container" style="margin-top: 15px;">
+                    <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 8px; font-weight: 700;">Мгновенный запуск (один язык):</div>
+                    <div class="quick-langs-bar" id="dubbing-quick-bar">
+                        <!-- Buttons injected via JS -->
+                    </div>
+                </div>
+
+                <div id="dubbing-credits-badge" style="margin-top: 14px; margin-bottom: 12px; padding: 12px 16px; background: rgba(96,165,250,0.08); border: 1px solid rgba(96,165,250,0.22); border-radius: 10px; display: flex; align-items: center; justify-content: space-between; font-size: 0.88rem;">
+                    <div style="display:flex; align-items:center; gap: 8px;">
+                        <span style="font-size: 1.15rem;">💎</span>
+                        <span style="color: rgba(255,255,255,0.9); font-weight: 600;">Оценка кредитов:</span>
+                    </div>
+                    <span id="dubbing-credits-detail" style="font-weight: 700; color: #60a5fa; font-family: var(--font);">0 кредитов</span>
+                </div>
+
+                <button class="btn btn-launch" id="btn-launch">
+                    <span class="btn-launch-icon">🚀</span>
+                    Начать дубляж (v2 Pro)
+                </button>
+            </div>
+        </section>
+
+        <!-- ─── Progress ──────────────────────────────────────── -->
+        <section class="card hidden" id="step-progress">
+            <div class="step-header">
+                <div class="step-number active-pulse">⚡</div>
+                <div style="flex: 1;">
+                    <h2>Прогресс дубляжа</h2>
+                    <p class="step-desc" id="progress-subtitle">Обработка...</p>
+                </div>
+                <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(59,130,246,0.4); background: rgba(59,130,246,0.12); color: #93c5fd;" title="Открыть папку outputs в Проводнике Windows">
+                    📂 Папка outputs
+                </button>
+            </div>
+
+            <div class="step-body">
+                <div class="progress-global">
+                    <div class="progress-bar-container">
+                        <div class="progress-bar" id="progress-bar" style="width: 0%"></div>
+                    </div>
+                    <span class="progress-text" id="progress-text">0 / 0</span>
+                </div>
+
+                <div class="progress-grid" id="progress-grid">
+                    <!-- Карточки прогресса генерируются через JS -->
+                </div>
+            </div>
+        </section>
+
+        <!-- ═══════════════════════════════════════════════════════ -->
+        <!-- ─── TTS MODE SECTIONS (hidden by default) ──────────── -->
+        <!-- ═══════════════════════════════════════════════════════ -->
+
+        <!-- ─── TTS Step 1: API Keys ─────────────────────────────── -->
+        <section class="card step tts-section hidden" id="tts-step-keys">
+            <div class="step-header">
+                <div class="step-number">1</div>
+                <div>
+                    <h2>API-ключи</h2>
+                    <p class="step-desc">ElevenLabs для озвучки + OpenAI для перевода</p>
+                </div>
+                <div class="step-status" id="tts-keys-status"></div>
+            </div>
+            <div class="step-body">
+                <div style="display:flex;flex-direction:column;gap:14px;">
+                    <div>
+                        <label style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:6px;display:block;">🔑 ElevenLabs API Key</label>
+                        <div class="api-input-row">
+                            <div class="input-wrapper">
+                                <input type="password" id="tts-elevenlabs-key" placeholder="xi-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off">
+                            </div>
+                            <button class="btn btn-primary" id="btn-validate-el-key">Проверить</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:6px;display:block;">🤖 OpenAI API Key (для перевода через ChatGPT)</label>
+                        <div class="api-input-row">
+                            <div class="input-wrapper">
+                                <input type="password" id="tts-openai-key" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off">
+                            </div>
+                            <button class="btn btn-primary" id="btn-validate-openai-key">Проверить</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="tts-keys-info collapsed" id="tts-keys-info" style="margin-top:14px;padding:10px 14px;background:var(--success-glow);border-radius:var(--radius-xs);border:1px solid rgba(52,211,153,0.15);font-size:0.82rem;color:var(--success);">
+                    ✓ Оба ключа проверены
+                </div>
+            </div>
+        </section>
+
+        <!-- ─── TTS Step 2: Text Input ───────────────────────────── -->
+        <section class="card step disabled tts-section hidden" id="tts-step-text">
+            <div class="step-header">
+                <div class="step-number">2</div>
+                <div>
+                    <h2>Текст для озвучки</h2>
+                    <p class="step-desc">Введите текст, который нужно перевести и озвучить</p>
+                </div>
+                <div class="step-status" id="tts-text-status"></div>
+            </div>
+            <div class="step-body">
+                <div style="display:flex; gap:14px; margin-bottom:12px;">
+                    <div class="setting-row" style="flex:1;">
+                        <label for="tts-source-lang">Язык текста:</label>
+                        <select id="tts-source-lang">
+                            <option value="en" selected>🇬🇧 Английский</option>
+                            <option value="fr">🇫🇷 Французский</option>
+                            <option value="de">🇩🇪 Немецкий</option>
+                            <option value="es">🇪🇸 Испанский</option>
+                            <option value="it">🇮🇹 Итальянский</option>
+                            <option value="tr">🇹🇷 Турецкий</option>
+                            <option value="pl">🇵🇱 Польский</option>
+                            <option value="ru">🇷🇺 Русский</option>
+                            <option value="uk">🇺🇦 Украинский</option>
+                            <option value="pt">🇵🇹 Португальский</option>
+                            <option value="ja">🇯🇵 Японский</option>
+                            <option value="zh">🇨🇳 Китайский</option>
+                            <option value="ko">🇰🇷 Корейский</option>
+                            <option value="hi">🇮🇳 Хинди</option>
+                            <option value="ar">🇸🇦 Арабский</option>
+                            <option value="nl">🇳🇱 Нидерландский</option>
+                            <option value="id">🇮🇩 Индонезийский</option>
+                            <option value="vi">🇻🇳 Вьетнамский</option>
+                            <option value="sv">🇸🇪 Шведский</option>
+                            <option value="cs">🇨🇿 Чешский</option>
+                            <option value="el">🇬🇷 Греческий</option>
+                            <option value="he">🇮🇱 Иврит</option>
+                            <option value="ro">🇷🇴 Румынский</option>
+                            <option value="th">🇹🇭 Тайский</option>
+                        </select>
+                    </div>
+                    <div class="setting-row" style="flex:1;">
+                        <label for="tts-trans-mode">Режим перевода:</label>
+                        <select id="tts-trans-mode" style="border-color:var(--primary); background:rgba(167,139,250,0.05);">
+                            <option value="simple" selected>Стандартный</option>
+                            <option value="logiclike">💎 LogicLike (Креатив)</option>
+                        </select>
+                    </div>
+                </div>
+                <textarea id="tts-text-input" class="tts-textarea"
+                    placeholder="Вставьте текст на исходном языке. Поддерживаются теги спикеров, например:&#10;[Спикер 1] Привет! Как дела?&#10;[Спикер 2] Привет! Все отлично!&#10;&#10;ChatGPT переведёт текст, а ElevenLabs озвучит каждого спикера своим голосом."
+                    rows="6"></textarea>
+                <div style="display:flex;justify-content:space-between;margin-top:8px;">
+                    <span id="tts-char-count" style="font-size:0.75rem;color:var(--text-muted);">0 символов</span>
+                </div>
+
+                <!-- Quick Translation Buttons -->
+                <div class="quick-langs-container" style="margin-top: 15px;">
+                    <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 8px; font-weight: 700;">Быстрый запуск (один язык):</div>
+                    <div class="quick-langs-bar" id="tts-quick-bar">
+                        <!-- Buttons injected via JS -->
+                    </div>
+                </div>
+
+                <!-- Model and Voice selection -->
+                <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top:16px;">
+                    <div>
+                        <label style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:6px;display:block;">🤖 Модель</label>
+                        <select id="tts-model-select" class="tts-voice-select">
+                            <option value="eleven_v4" selected>🔥 Eleven v4 (Флагман 2026: максимальные эмоции, 90+ языков)</option>
+                            <option value="eleven_v4_turbo">⚡ Eleven v4 Turbo (Сверхбыстрая v4, 90+ языков)</option>
+                            <option value="eleven_v3">Eleven v3 (Выразительная с контекстом, 70+ языков)</option>
+                            <option value="eleven_v3_conversational">Eleven v3 Conversational (Диалоговая)</option>
+                            <option value="eleven_flash_v2_5">Flash v2.5 (Сверхбыстрая ~75мс, 0.5x кредитов)</option>
+                            <option value="eleven_turbo_v2_5">Turbo v2.5 (Баланс скорости и качества)</option>
+                            <option value="eleven_multilingual_v2">Multilingual v2 (Классическая стабильная)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                            <label style="font-size:0.82rem;color:var(--text-secondary);">🎤 Голос</label>
+                            <div style="display: flex; gap: 8px;">
+                                <select id="tts-gender-filter" style="font-size: 0.75rem; padding: 2px 8px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); cursor: pointer;">
+                                    <option value="all">Пол: Все</option>
+                                    <option value="male">Мужской</option>
+                                    <option value="female">Женский</option>
+                                </select>
+                                <select id="tts-age-filter" style="font-size: 0.75rem; padding: 2px 8px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); cursor: pointer;">
+                                    <option value="all">Возраст: Все</option>
+                                    <option value="young">Молодой</option>
+                                    <option value="middle_aged">Средний</option>
+                                    <option value="old">Пожилой</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display: flex; gap: 8px;">
+                            <select id="tts-voice-select" class="tts-voice-select" style="flex: 1;">
+                                <option value="">— Загружаем голоса... —</option>
+                            </select>
+                            <button id="btn-tts-voice-preview" class="btn" style="padding: 0 16px; min-width: 44px; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; color: #fff; cursor: pointer; transition: all 0.2s;" title="Прослушать голос" type="button">🔊</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Speakers Manager (TTS) -->
+                <div class="speakers-manager-card" id="tts-speakers-card" style="margin-top:16px;">
+                    <div class="speakers-title-row">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span style="font-size:18px;">👥</span>
+                            <div style="font-size:14px; font-weight:600; color:rgba(255,255,255,0.95);">Дополнительные спикеры (опционально)</div>
+                        </div>
+                        <button id="btn-tts-add-speaker" class="btn btn-preset" style="padding: 4px 10px; font-size: 0.75rem;" type="button">+ Добавить спикера</button>
+                    </div>
+                    <div class="speakers-list" id="tts-speakers-list">
+                        <!-- Dynamic speaker rows injected via JS -->
+                    </div>
+                </div>
+
+                <!-- Emotional & Voice Settings -->
+                <div class="voice-settings-group" style="margin-top:16px; padding:14px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:10px;">
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+                        <span style="font-size:18px;">🎭</span>
+                        <div style="font-size:14px;font-weight:600;color:rgba(255,255,255,0.95);">Настройки выразительности</div>
+                    </div>
+                    
+                    <div style="display:flex; flex-direction:column; gap:12px;">
+                        <!-- Stability -->
+                        <div class="setting-slider-row">
+                            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                                <label style="font-size:12px; color:rgba(255,255,255,0.6);">Стабильность (меньше = эмоциональнее)</label>
+                                <span id="val-stability" style="font-size:12px; color:var(--primary);">50%</span>
+                            </div>
+                            <input type="range" id="tts-stability" min="0" max="100" value="50" style="width:100%; accent-color:var(--primary);">
+                        </div>
+
+                        <!-- Similarity -->
+                        <div class="setting-slider-row">
+                            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                                <label style="font-size:12px; color:rgba(255,255,255,0.6);">Схожесть (Similarity Boost)</label>
+                                <span id="val-similarity" style="font-size:12px; color:var(--primary);">75%</span>
+                            </div>
+                            <input type="range" id="tts-similarity" min="0" max="100" value="75" style="width:100%; accent-color:var(--primary);">
+                        </div>
+
+                        <!-- Style Exaggeration -->
+                        <div class="setting-slider-row">
+                            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                                <label style="font-size:12px; color:rgba(255,255,255,0.6);">Преувеличение стиля (Style Exaggeration)</label>
+                                <span id="val-style" style="font-size:12px; color:var(--primary);">0%</span>
+                            </div>
+                            <input type="range" id="tts-style" min="0" max="100" value="0" style="width:100%; accent-color:var(--primary);">
+                        </div>
+                        
+                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:rgba(255,255,255,0.7); cursor:pointer; margin-top:4px;">
+                            <input type="checkbox" id="tts-use-boost" checked>
+                            <span>Усиление дикции (Speaker Boost)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Paragraph splitting settings -->
+                <div class="paragraph-settings" style="margin-top:16px; padding:14px; background:rgba(255,255,255,0.05); border-radius:8px; border:1px solid rgba(255,255,255,0.08);">
+                    <div style="display:flex; align-items:flex-start; gap:10px;">
+                        <input type="checkbox" id="tts-split-paragraphs" checked style="width: 18px; height: 18px; margin-top: 2px; cursor: pointer; accent-color: #10b981;">
+                        <div>
+                            <label for="tts-split-paragraphs" style="font-size:14px; font-weight:600; color:rgba(255,255,255,0.95); cursor: pointer;">Разбивать текст по абзацам</label>
+                            <div style="font-size:12px; color:rgba(255,255,255,0.5); margin-top:2px; line-height: 1.4;">Каждый абзац (перенос строки) озвучивается как отдельная дорожка и склеивается. Это полностью решает проблему «зажёвывания» слов, робо-голосов и изменения тембра на длинных текстах.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Speed control -->
+                <div class="tts-speed-section" style="margin-top:16px;padding:14px;background:rgba(255,255,255,0.05);border-radius:8px;border:1px solid rgba(255,255,255,0.08);">
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+                        <span style="font-size:18px;">⚡</span>
+                        <div>
+                            <div style="font-size:14px;font-weight:600;color:rgba(255,255,255,0.95);">Скорость озвучки</div>
+                            <div style="font-size:12px;color:rgba(255,255,255,0.5);">Управление темпом речи (0.3× – 3.0×)</div>
+                        </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:12px;">
+                        <label style="font-size:13px;color:rgba(255,255,255,0.7);white-space:nowrap;min-width:60px;">Скорость:</label>
+                        <input type="range" id="tts-speed" min="0.3" max="3.0" value="1.0" step="0.05"
+                               style="flex:1;accent-color:#10b981;cursor:pointer;">
+                        <span id="tts-speed-label"
+                              style="font-size:13px;font-weight:600;min-width:50px;text-align:center;
+                                     padding:4px 10px;border-radius:6px;
+                                     background:rgba(16,185,129,0.15);color:#10b981;">
+                            1.0×
+                        </span>
+                    </div>
+
+                    <!-- Target duration -->
+                    <div style="display:flex;align-items:center;gap:12px;margin-top:12px;">
+                        <label style="font-size:13px;color:rgba(255,255,255,0.7);white-space:nowrap;" for="tts-target-duration">Целевая длительность (сек):</label>
+                        <input type="number" id="tts-target-duration" placeholder="Авто" min="1" max="600" step="1"
+                               style="width:100px;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);
+                                      border-radius:var(--radius-xs);color:var(--text-primary);font-family:var(--font);
+                                      font-size:0.85rem;outline:none;">
+                        <span style="font-size:12px;color:rgba(255,255,255,0.4);">Оставьте пустым для авто</span>
+                    </div>
+                    <div id="tts-duration-hint" style="margin-top:8px;font-size:12px;color:rgba(255,255,255,0.4);display:none;">
+                        ⚠️ Если текст не вмещается в заданное время, скорость будет автоматически увеличена (макс 1.2×)
+                    </div>
+                </div>
+
+                <!-- Subtitle segmentation settings -->
+                <div class="subtitle-settings" style="margin-top: 15px; padding: 14px; background: rgba(255,255,255,0.05); border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
+                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 18px;">📝</span>
+                            <div>
+                                <div style="font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.95);">Динамические субтитры</div>
+                                <div style="font-size: 12px; color: rgba(255,255,255,0.5);">Разбивка SRT на короткие фразы</div>
+                            </div>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="tts-create-subtitles" checked style="width: 16px; height: 16px; accent-color: #10b981; cursor: pointer;">
+                            <span style="font-weight: 600; color: #10b981;">Создавать SRT</span>
+                        </label>
+                    </div>
+
+                    <div id="tts-subtitle-controls-wrapper" style="display: flex; flex-direction: column; gap: 10px;">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.7); white-space: nowrap; min-width: 120px;">Слов в субтитре:</label>
+                            <input type="range" id="tts-max-words-per-sub" min="0" max="8" value="0" step="1"
+                                   style="flex: 1; accent-color: #10b981; cursor: pointer;">
+                            <span id="tts-words-per-sub-label"
+                                  style="font-size: 13px; font-weight: 600; min-width: 90px; text-align: center;
+                                         padding: 4px 10px; border-radius: 6px;
+                                         background: rgba(16,185,129,0.15); color: #10b981;">
+                                Оригинал
+                            </span>
+                        </div>
+
+                        <div id="tts-subtitle-preview" style="margin-top: 10px; padding: 10px 12px; border-radius: 6px;
+                             background: rgba(0,0,0,0.3); font-family: monospace; font-size: 12px; line-height: 1.6;
+                             color: rgba(255,255,255,0.6); display: none;">
+                            <div style="color: rgba(255,255,255,0.35); margin-bottom: 4px;">Предпросмотр (пример):</div>
+                            <div id="tts-subtitle-preview-text"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ─── TTS Step 3: Languages ────────────────────────────── -->
+        <section class="card step disabled tts-section hidden" id="tts-step-langs">
+            <div class="step-header">
+                <div class="step-number">3</div>
+                <div>
+                    <h2>Языки перевода</h2>
+                    <p class="step-desc">На какие языки перевести и озвучить</p>
+                </div>
+                <div class="step-status" id="tts-langs-status"></div>
+            </div>
+            <div class="step-body">
+                <div class="presets-row">
+                    <button class="btn btn-preset tts-preset" data-count="11">Все (11)</button>
+                    <button class="btn btn-preset tts-preset" data-count="5">Топ-5</button>
+                    <button class="btn btn-preset tts-preset" data-count="0">Снять все</button>
+                    <span class="lang-counter"><span id="tts-selected-count">0</span> / 11</span>
+                </div>
+                <div class="langs-grid" id="tts-langs-grid">
+                    <!-- Языки генерируются через JS -->
+                </div>
+            </div>
+        </section>
+
+        <!-- ─── TTS Step 4: Launch ───────────────────────────────── -->
+        <section class="card step disabled tts-section hidden" id="tts-step-launch">
+            <div class="step-header">
+                <div class="step-number">4</div>
+                <div>
+                    <h2>Запуск озвучки</h2>
+                    <p class="step-desc">ChatGPT переведёт → ElevenLabs озвучит</p>
+                </div>
+            </div>
+            <div class="step-body">
+                <div class="launch-summary" id="tts-launch-summary">
+                    <div class="summary-item">
+                        <span class="summary-label">Текст:</span>
+                        <span class="summary-value" id="tts-summary-text">—</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="summary-label">Голос:</span>
+                        <span class="summary-value" id="tts-summary-voice">—</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="summary-label">Языки:</span>
+                        <span class="summary-value" id="tts-summary-langs">—</span>
+                    </div>
+                    <div class="summary-item" style="border-top: 1px dashed rgba(255,255,255,0.1); padding-top: 8px; margin-top: 8px;">
+                        <span class="summary-label" style="color: #10b981; font-weight: 600;">💎 Оценка кредитов (ElevenLabs):</span>
+                        <span class="summary-value" id="tts-summary-credits" style="color: #6ee7b7; font-weight: 700; font-family: monospace;">~0 кредитов</span>
+                    </div>
+                </div>
+                <div id="tts-credits-badge" style="margin-bottom: 12px; padding: 10px 14px; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.2); border-radius: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 0.85rem;">
+                    <div style="display:flex; align-items:center; gap: 8px;">
+                        <span style="font-size: 1.1rem;">📊</span>
+                        <span style="color: rgba(255,255,255,0.85);">Списание символов/кредитов:</span>
+                    </div>
+                    <span id="tts-credits-detail" style="font-weight: 700; color: #10b981; font-family: monospace;">0 кредитов</span>
+                </div>
+                <div style="margin-bottom: 16px; display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
+                    <input type="checkbox" id="tts-preview-translation" style="width: 16px; height: 16px; accent-color: #10b981; cursor: pointer;">
+                    <label for="tts-preview-translation" style="font-size: 13px; color: var(--text-primary); font-weight: 500; cursor: pointer;">
+                        🔍 Предварительно проверить и отредактировать перевод
+                    </label>
+                </div>
+                <button class="btn btn-launch" id="btn-tts-launch" style="background: linear-gradient(135deg, #10b981, #059669, #34d399); box-shadow: 0 6px 30px rgba(16,185,129,0.25);">
+                    <span class="btn-launch-icon">✨</span>
+                    Перевести и озвучить
+                </button>
+            </div>
+        </section>
+
+        <!-- ─── TTS Translation Preview (hidden by default) ──────────── -->
+        <section class="card step tts-section hidden" id="tts-step-translation-preview" style="border-color: var(--warning);">
+            <div class="step-header">
+                <div class="step-number" style="background: linear-gradient(135deg, var(--warning), #d97706); box-shadow: 0 0 20px rgba(245,158,11,0.3);">📝</div>
+                <div>
+                    <h2>Просмотр и редактирование перевода</h2>
+                    <p class="step-desc">Проверьте и отредактируйте переведённый текст перед озвучкой</p>
+                </div>
+            </div>
+            <div class="step-body">
+                <div id="tts-preview-list" style="display: flex; flex-direction: column; gap: 16px;">
+                    <!-- Сюда вставляются переводы через JS -->
+                </div>
+                <div style="margin-top: 20px; display: flex; gap: 12px; justify-content: flex-end;">
+                    <button class="btn btn-preset" id="btn-tts-preview-cancel">Отмена</button>
+                    <button class="btn btn-primary" id="btn-tts-preview-submit" style="background: linear-gradient(135deg, #10b981, #059669); box-shadow: 0 4px 16px rgba(16,185,129,0.25);">
+                        🎤 Озвучить всё
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- ─── TTS Progress ─────────────────────────────────────── -->
+        <section class="card hidden tts-section" id="tts-step-progress">
+            <div class="step-header">
+                <div class="step-number active-pulse" style="background:linear-gradient(135deg,#10b981,#059669);">⚡</div>
+                <div style="flex: 1;">
+                    <h2>Прогресс озвучки</h2>
+                    <p class="step-desc" id="tts-progress-subtitle">Обработка...</p>
+                </div>
+                <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(16,185,129,0.4); background: rgba(16,185,129,0.12); color: #6ee7b7;" title="Открыть папку outputs в Проводнике Windows">
+                    📂 Папка outputs
+                </button>
+            </div>
+            <div class="step-body">
+                <div class="progress-global">
+                    <div class="progress-bar-container">
+                        <div class="progress-bar" id="tts-progress-bar" style="width:0%;background:linear-gradient(90deg,#10b981,#34d399);"></div>
+                    </div>
+                    <span class="progress-text" id="tts-progress-text">0 / 0</span>
+                </div>
+                <div class="progress-grid" id="tts-progress-grid">
+                    <!-- Карточки генерируются через JS -->
+                </div>
+            </div>
+        </section>
+
+        <!-- ═══════════════════════════════════════════════════════ -->
+        <!-- ─── HYBRID MODE SECTIONS ─────────────────────────────── -->
+        <!-- ═══════════════════════════════════════════════════════ -->
+
+        <!-- Hybrid Step 1: API Keys -->
+        <section class="card step hybrid-section hidden" id="hybrid-step-keys">
+            <div class="step-header">
+                <div class="step-number" style="background:linear-gradient(135deg,#f59e0b,#d97706);">1</div>
+                <div>
+                    <h2>API-ключи</h2>
+                    <p class="step-desc">ElevenLabs + OpenAI (Whisper + ChatGPT)</p>
+                </div>
+                <div class="step-status" id="hybrid-keys-status"></div>
+            </div>
+            <div class="step-body">
+                <div style="display:flex;flex-direction:column;gap:14px;">
+                    <div>
+                        <label style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:6px;display:block;">🔑 ElevenLabs API Key</label>
+                        <div class="api-input-row">
+                            <div class="input-wrapper">
+                                <input type="password" id="hybrid-elevenlabs-key" placeholder="xi-xxxxxxxx" autocomplete="off">
+                            </div>
+                            <button class="btn btn-primary" id="btn-validate-hybrid-el" style="background:linear-gradient(135deg,#f59e0b,#d97706);">Проверить</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:6px;display:block;">🤖 OpenAI API Key (Whisper + ChatGPT)</label>
+                        <div class="api-input-row">
+                            <div class="input-wrapper">
+                                <input type="password" id="hybrid-openai-key" placeholder="sk-xxxxxxxx" autocomplete="off">
+                            </div>
+                            <button class="btn btn-primary" id="btn-validate-hybrid-oai" style="background:linear-gradient(135deg,#f59e0b,#d97706);">Проверить</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="collapsed" id="hybrid-keys-info" style="margin-top:14px;padding:10px 14px;background:rgba(245,158,11,0.1);border-radius:var(--radius-xs);border:1px solid rgba(245,158,11,0.25);font-size:0.82rem;color:#f59e0b;">
+                    ✓ Оба ключа проверены
+                </div>
+            </div>
+        </section>
+
+        <!-- Hybrid Step 2: File + Voice -->
+        <section class="card step disabled hybrid-section hidden" id="hybrid-step-file">
+            <div class="step-header">
+                <div class="step-number" style="background:linear-gradient(135deg,#f59e0b,#d97706);">2</div>
+                <div>
+                    <h2>Исходный файл и голос</h2>
+                    <p class="step-desc">Загрузите аудио/видео → Whisper транскрибирует</p>
+                </div>
+                <div class="step-status" id="hybrid-file-status"></div>
+            </div>
+            <div class="step-body">
+                <div style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;margin-bottom:14px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.25);border-radius:10px;font-size:13px;line-height:1.5;color:rgba(255,255,255,0.85);">
+                    <span style="font-size:18px;flex-shrink:0;">🔄</span>
+                    <span><strong>Гибрид:</strong> Whisper распознаёт речь → ChatGPT переводит сегменты → ElevenLabs озвучивает каждый сегмент выбранным голосом.</span>
+                </div>
+                <div class="upload-zone" id="hybrid-upload-zone">
+                    <div class="upload-icon">📁</div>
+                    <p class="upload-text">Перетащите файл сюда или <span class="link">выберите</span></p>
+                    <p class="upload-hint">MP3, MP4, WAV, M4A, WebM, OGG</p>
+                    <input type="file" id="hybrid-file-input" accept=".mp3,.mp4,.wav,.m4a,.webm,.ogg" hidden>
+                </div>
+                <div class="file-info collapsed" id="hybrid-file-info">
+                    <div class="file-card">
+                        <span class="file-icon">🎵</span>
+                        <div class="file-details">
+                            <span class="file-name" id="hybrid-file-name">—</span>
+                            <span class="file-size" id="hybrid-file-size">—</span>
+                        </div>
+                        <button class="btn-icon btn-remove-file" id="btn-hybrid-remove-file" title="Удалить файл">✕</button>
+                    </div>
+                </div>
+                <div style="display:flex; gap:14px; margin-top:16px;">
+                    <div class="setting-row" style="flex:1;">
+                        <label for="hybrid-source-lang">Язык оригинала:</label>
+                        <select id="hybrid-source-lang">
+                            <option value="en" selected>🇬🇧 Английский</option>
+                            <option value="auto">🔍 Авто</option>
+                            <option value="fr">🇫🇷 Французский</option>
+                            <option value="de">🇩🇪 Немецкий</option>
+                            <option value="es">🇪🇸 Испанский</option>
+                            <option value="it">🇮🇹 Итальянский</option>
+                            <option value="tr">🇹🇷 Турецкий</option>
+                            <option value="pl">🇵🇱 Польский</option>
+                            <option value="ru">🇷🇺 Русский</option>
+                            <option value="uk">🇺🇦 Украинский</option>
+                            <option value="pt">🇵🇹 Португальский</option>
+                            <option value="ja">🇯🇵 Японский</option>
+                            <option value="zh">🇨🇳 Китайский</option>
+                            <option value="ko">🇰🇷 Корейский</option>
+                            <option value="hi">🇮🇳 Хинди</option>
+                            <option value="ar">🇸🇦 Арабский</option>
+                            <option value="nl">🇳🇱 Нидерландский</option>
+                            <option value="id">🇮🇩 Индонезийский</option>
+                            <option value="vi">🇻🇳 Вьетнамский</option>
+                            <option value="sv">🇸🇪 Шведский</option>
+                            <option value="cs">🇨🇿 Чешский</option>
+                            <option value="el">🇬🇷 Греческий</option>
+                            <option value="he">🇮🇱 Иврит</option>
+                            <option value="ro">🇷🇴 Румынский</option>
+                            <option value="th">🇹🇭 Тайский</option>
+                        </select>
+                    </div>
+                    <div class="setting-row" style="flex:1;">
+                        <label for="hybrid-trans-mode">Режим перевода:</label>
+                        <select id="hybrid-trans-mode" style="border-color:#f59e0b; background:rgba(245,158,11,0.05);">
+                            <option value="simple" selected>Стандартный</option>
+                            <option value="logiclike">💎 LogicLike (Креатив)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Quick Translation Buttons -->
+                <div class="quick-langs-container" style="margin-top: 15px;">
+                    <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-bottom: 8px; font-weight: 700;">Быстрый запуск (один язык):</div>
+                    <div class="quick-langs-bar" id="hybrid-quick-bar">
+                        <!-- Buttons injected via JS -->
+                    </div>
+                </div>
+                <!-- Model and Voice selection -->
+                <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top:16px;">
+                    <div>
+                        <label style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:6px;display:block;">🤖 Модель</label>
+                        <select id="hybrid-model-select" class="tts-voice-select">
+                            <option value="eleven_v4" selected>🔥 Eleven v4 (Флагман 2026: максимальные эмоции, 90+ языков)</option>
+                            <option value="eleven_v4_turbo">⚡ Eleven v4 Turbo (Сверхбыстрая v4, 90+ языков)</option>
+                            <option value="eleven_v3">Eleven v3 (Выразительная с контекстом, 70+ языков)</option>
+                            <option value="eleven_v3_conversational">Eleven v3 Conversational (Диалоговая)</option>
+                            <option value="eleven_flash_v2_5">Flash v2.5 (Сверхбыстрая ~75мс, 0.5x кредитов)</option>
+                            <option value="eleven_turbo_v2_5">Turbo v2.5 (Баланс скорости и качества)</option>
+                            <option value="eleven_multilingual_v2">Multilingual v2 (Классическая стабильная)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                            <label style="font-size:0.82rem;color:var(--text-secondary);">🎤 Голос</label>
+                            <div style="display: flex; gap: 8px;">
+                                <select id="hybrid-gender-filter" style="font-size: 0.75rem; padding: 2px 8px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); cursor: pointer;">
+                                    <option value="all">Пол: Все</option>
+                                    <option value="male">Мужской</option>
+                                    <option value="female">Женский</option>
+                                </select>
+                                <select id="hybrid-age-filter" style="font-size: 0.75rem; padding: 2px 8px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-primary); cursor: pointer;">
+                                    <option value="all">Возраст: Все</option>
+                                    <option value="young">Молодой</option>
+                                    <option value="middle_aged">Средний</option>
+                                    <option value="old">Пожилой</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display: flex; gap: 8px;">
+                            <select id="hybrid-voice-select" class="tts-voice-select" style="flex: 1;">
+                                <option value="">— Загружаем голоса... —</option>
+                            </select>
+                            <button id="btn-hybrid-voice-preview" class="btn" style="padding: 0 16px; min-width: 44px; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; color: #fff; cursor: pointer; transition: all 0.2s;" title="Прослушать голос" type="button">🔊</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Speakers Manager (Hybrid) -->
+                <div class="speakers-manager-card" id="hybrid-speakers-card" style="margin-top:16px;">
+                    <div class="speakers-title-row">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                            <span style="font-size:18px;">👥</span>
+                            <div style="font-size:14px; font-weight:600; color:rgba(255,255,255,0.95);">Дополнительные спикеры (опционально)</div>
+                        </div>
+                        <button id="btn-hybrid-add-speaker" class="btn btn-preset" style="padding: 4px 10px; font-size: 0.75rem;" type="button">+ Добавить спикера</button>
+                    </div>
+                    <div class="speakers-list" id="hybrid-speakers-list">
+                        <!-- Dynamic speaker rows injected via JS -->
+                    </div>
+                </div>
+
+                <!-- Emotional & Voice Settings -->
+                <div class="voice-settings-group" style="margin-top:16px; padding:14px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:10px;">
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+                        <span style="font-size:18px;">🎭</span>
+                        <div style="font-size:14px;font-weight:600;color:rgba(255,255,255,0.95);">Настройки выразительности</div>
+                    </div>
+                    
+                    <div style="display:flex; flex-direction:column; gap:12px;">
+                        <!-- Stability -->
+                        <div class="setting-slider-row">
+                            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                                <label style="font-size:12px; color:rgba(255,255,255,0.6);">Стабильность (меньше = эмоциональнее)</label>
+                                <span id="val-hybrid-stability" style="font-size:12px; color:#f59e0b;">50%</span>
+                            </div>
+                            <input type="range" id="hybrid-stability" min="0" max="100" value="50" style="width:100%; accent-color:#f59e0b;">
+                        </div>
+
+                        <!-- Similarity -->
+                        <div class="setting-slider-row">
+                            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                                <label style="font-size:12px; color:rgba(255,255,255,0.6);">Схожесть (Similarity Boost)</label>
+                                <span id="val-hybrid-similarity" style="font-size:12px; color:#f59e0b;">75%</span>
+                            </div>
+                            <input type="range" id="hybrid-similarity" min="0" max="100" value="75" style="width:100%; accent-color:#f59e0b;">
+                        </div>
+
+                        <!-- Style Exaggeration -->
+                        <div class="setting-slider-row">
+                            <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                                <label style="font-size:12px; color:rgba(255,255,255,0.6);">Преувеличение стиля (Style Exaggeration)</label>
+                                <span id="val-hybrid-style" style="font-size:12px; color:#f59e0b;">0%</span>
+                            </div>
+                            <input type="range" id="hybrid-style" min="0" max="100" value="0" style="width:100%; accent-color:#f59e0b;">
+                        </div>
+                        
+                        <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:rgba(255,255,255,0.7); cursor:pointer; margin-top:4px;">
+                            <input type="checkbox" id="hybrid-use-boost" checked>
+                            <span>Усиление дикции (Speaker Boost)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Speed control -->
+                <div class="tts-speed-section" style="margin-top:16px;padding:14px;background:rgba(255,255,255,0.05);border-radius:8px;border:1px solid rgba(255,255,255,0.08);">
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+                        <span style="font-size:18px;">⚡</span>
+                        <div>
+                            <div style="font-size:14px;font-weight:600;color:rgba(255,255,255,0.95);">Скорость озвучки</div>
+                            <div style="font-size:12px;color:rgba(255,255,255,0.5);">Управление темпом речи (0.3× – 3.0×)</div>
+                        </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:12px;">
+                        <label style="font-size:13px;color:rgba(255,255,255,0.7);white-space:nowrap;min-width:60px;">Скорость:</label>
+                        <input type="range" id="hybrid-speed" min="0.3" max="3.0" value="1.0" step="0.05"
+                               style="flex:1;accent-color:#f59e0b;cursor:pointer;">
+                        <span id="hybrid-speed-label"
+                              style="font-size:13px;font-weight:600;min-width:50px;text-align:center;
+                                     padding:4px 10px;border-radius:6px;
+                                     background:rgba(245,158,11,0.15);color:#f59e0b;">
+                            1.0×
+                        </span>
+                    </div>
+
+                    <!-- Target duration -->
+                    <div style="display:flex;align-items:center;gap:12px;margin-top:12px;">
+                        <label style="font-size:13px;color:rgba(255,255,255,0.7);white-space:nowrap;" for="hybrid-target-duration">Целевая длительность (сек):</label>
+                        <input type="number" id="hybrid-target-duration" placeholder="Авто" min="1" max="600" step="1"
+                               style="width:100px;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);
+                                      border-radius:var(--radius-xs);color:var(--text-primary);font-family:var(--font);
+                                      font-size:0.85rem;outline:none;">
+                        <span style="font-size:12px;color:rgba(255,255,255,0.4);">Оставьте пустым для авто</span>
+                    </div>
+                    <div id="hybrid-duration-hint" style="margin-top:8px;font-size:12px;color:rgba(255,255,255,0.4);display:none;">
+                        ⚠️ Скорость будет автоматически скорректирована для попадания в тайминг
+                    </div>
+                </div>
+
+                <!-- Subtitle segmentation settings -->
+                <div class="subtitle-settings" style="margin-top: 15px; padding: 14px; background: rgba(255,255,255,0.05); border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);">
+                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 18px;">📝</span>
+                            <div>
+                                <div style="font-size: 14px; font-weight: 600; color: rgba(255,255,255,0.95);">Динамические субтитры</div>
+                                <div style="font-size: 12px; color: rgba(255,255,255,0.5);">Разбивка SRT на короткие фразы</div>
+                            </div>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none;">
+                            <input type="checkbox" id="hybrid-create-subtitles" checked style="width: 16px; height: 16px; accent-color: #f59e0b; cursor: pointer;">
+                            <span style="font-weight: 600; color: #f59e0b;">Создавать SRT</span>
+                        </label>
+                    </div>
+
+                    <div id="hybrid-subtitle-controls-wrapper" style="display: flex; flex-direction: column; gap: 10px;">
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <label style="font-size: 13px; color: rgba(255,255,255,0.7); white-space: nowrap; min-width: 120px;">Слов в субтитре:</label>
+                            <input type="range" id="hybrid-max-words-per-sub" min="0" max="8" value="0" step="1"
+                                   style="flex: 1; accent-color: #f59e0b; cursor: pointer;">
+                            <span id="hybrid-words-per-sub-label"
+                                  style="font-size: 13px; font-weight: 600; min-width: 90px; text-align: center;
+                                         padding: 4px 10px; border-radius: 6px;
+                                         background: rgba(245,158,11,0.15); color: #f59e0b;">
+                                Оригинал
+                            </span>
+                        </div>
+
+                        <div id="hybrid-subtitle-preview" style="margin-top: 10px; padding: 10px 12px; border-radius: 6px;
+                             background: rgba(0,0,0,0.3); font-family: monospace; font-size: 12px; line-height: 1.6;
+                             color: rgba(255,255,255,0.6); display: none;">
+                            <div style="color: rgba(255,255,255,0.35); margin-bottom: 4px;">Предпросмотр (пример):</div>
+                            <div id="hybrid-subtitle-preview-text"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Hybrid Step 3: Languages -->
+        <section class="card step disabled hybrid-section hidden" id="hybrid-step-langs">
+            <div class="step-header">
+                <div class="step-number" style="background:linear-gradient(135deg,#f59e0b,#d97706);">3</div>
+                <div>
+                    <h2>Языки перевода</h2>
+                    <p class="step-desc">На какие языки перевести и озвучить</p>
+                </div>
+                <div class="step-status" id="hybrid-langs-status"></div>
+            </div>
+            <div class="step-body">
+                <div class="presets-row">
+                    <button class="btn btn-preset hybrid-preset" data-count="11">Все (11)</button>
+                    <button class="btn btn-preset hybrid-preset" data-count="5">Топ-5</button>
+                    <button class="btn btn-preset hybrid-preset" data-count="0">Снять все</button>
+                    <span class="lang-counter"><span id="hybrid-selected-count">0</span> / 11</span>
+                </div>
+                <div class="langs-grid" id="hybrid-langs-grid"></div>
+            </div>
+        </section>
+
+        <!-- Hybrid Step 4: Launch -->
+        <section class="card step disabled hybrid-section hidden" id="hybrid-step-launch">
+            <div class="step-header">
+                <div class="step-number" style="background:linear-gradient(135deg,#f59e0b,#d97706);">4</div>
+                <div>
+                    <h2>Запуск гибридного дубляжа</h2>
+                    <p class="step-desc">Whisper → ChatGPT → ElevenLabs TTS</p>
+                </div>
+            </div>
+            <div class="step-body">
+                <div class="launch-summary" id="hybrid-launch-summary">
+                    <div class="summary-item"><span class="summary-label">Файл:</span><span class="summary-value" id="hybrid-summary-file">—</span></div>
+                    <div class="summary-item"><span class="summary-label">Голос:</span><span class="summary-value" id="hybrid-summary-voice">—</span></div>
+                    <div class="summary-item"><span class="summary-label">Языки:</span><span class="summary-value" id="hybrid-summary-langs">—</span></div>
+                    <div class="summary-item" style="border-top: 1px dashed rgba(255,255,255,0.1); padding-top: 8px; margin-top: 8px;">
+                        <span class="summary-label" style="color: #f59e0b; font-weight: 600;">💎 Оценка кредитов (ElevenLabs):</span>
+                        <span class="summary-value" id="hybrid-summary-credits" style="color: #fcd34d; font-weight: 700; font-family: monospace;">~0 кредитов</span>
+                    </div>
+                </div>
+                <div id="hybrid-credits-badge" style="margin-bottom: 12px; padding: 10px 14px; background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.2); border-radius: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 0.85rem;">
+                    <div style="display:flex; align-items:center; gap: 8px;">
+                        <span style="font-size: 1.1rem;">📊</span>
+                        <span style="color: rgba(255,255,255,0.85);">Списание кредитов:</span>
+                    </div>
+                    <span id="hybrid-credits-detail" style="font-weight: 700; color: #f59e0b; font-family: monospace;">0 кредитов</span>
+                </div>
+                <div style="margin-bottom: 16px; display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
+                    <input type="checkbox" id="hybrid-preview-translation" style="width: 16px; height: 16px; accent-color: #f59e0b; cursor: pointer;">
+                    <label for="hybrid-preview-translation" style="font-size: 13px; color: var(--text-primary); font-weight: 500; cursor: pointer;">
+                        🔍 Предварительно проверить и отредактировать перевод
+                    </label>
+                </div>
+                <button class="btn btn-launch" id="btn-hybrid-launch" style="background:linear-gradient(135deg,#f59e0b,#d97706,#fbbf24);box-shadow:0 6px 30px rgba(245,158,11,0.25);">
+                    <span class="btn-launch-icon">🔄</span>
+                    Запустить гибридный дубляж
+                </button>
+            </div>
+        </section>
+
+        <!-- ─── Hybrid Translation Preview (hidden by default) ──────────── -->
+        <section class="card step hybrid-section hidden" id="hybrid-step-translation-preview" style="border-color: var(--warning);">
+            <div class="step-header">
+                <div class="step-number" style="background: linear-gradient(135deg, var(--warning), #d97706); box-shadow: 0 0 20px rgba(245,158,11,0.3);">📝</div>
+                <div>
+                    <h2>Просмотр и редактирование сегментов перевода</h2>
+                    <p class="step-desc">Проверьте и отредактируйте фразы по таймкодам перед озвучкой</p>
+                </div>
+            </div>
+            <div class="step-body">
+                <div id="hybrid-preview-list" style="display: flex; flex-direction: column; gap: 16px;">
+                    <!-- Сюда вставляются сегменты перевода через JS -->
+                </div>
+                <div style="margin-top: 20px; display: flex; gap: 12px; justify-content: flex-end;">
+                    <button class="btn btn-preset" id="btn-hybrid-preview-cancel">Отмена</button>
+                    <button class="btn btn-primary" id="btn-hybrid-preview-submit" style="background: linear-gradient(135deg, #f59e0b, #d97706); box-shadow: 0 4px 16px rgba(245,158,11,0.25);">
+                        🎙️ Озвучить все сегменты
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Hybrid Progress -->
+        <section class="card hidden hybrid-section" id="hybrid-step-progress">
+            <div class="step-header">
+                <div class="step-number active-pulse" style="background:linear-gradient(135deg,#f59e0b,#d97706);box-shadow:0 0 20px rgba(245,158,11,0.3);">⚡</div>
+                <div style="flex: 1;">
+                    <h2>Прогресс гибридного дубляжа</h2>
+                    <p class="step-desc" id="hybrid-progress-subtitle">Обработка...</p>
+                </div>
+                <button class="btn btn-preset" onclick="openOutputFolder()" type="button" style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.82rem; padding: 6px 14px; border-color: rgba(245,158,11,0.4); background: rgba(245,158,11,0.12); color: #fcd34d;" title="Открыть папку outputs в Проводнике Windows">
+                    📂 Папка outputs
+                </button>
+            </div>
+            <div class="step-body">
+                <div class="progress-global">
+                    <div class="progress-bar-container">
+                        <div class="progress-bar" id="hybrid-progress-bar" style="width:0%;background:linear-gradient(90deg,#f59e0b,#fbbf24);"></div>
+                    </div>
+                    <span class="progress-text" id="hybrid-progress-text">0 / 0</span>
+                </div>
+                <div class="progress-grid" id="hybrid-progress-grid"></div>
+            </div>
+        </section>
+
+    </main>
+
+    <footer class="app-footer">
+        <p>ElevenLabs Dubbing App • Powered by <a href="https://elevenlabs.io" target="_blank">ElevenLabs API</a></p>
+        <p class="author-credits" style="margin-top: 5px; opacity: 0.8; font-size: 0.9em;">
+            Программа разработана мной • 
+            <a href="https://t.me/isl_Takhir" target="_blank">Telegram</a> • 
+            <a href="mailto:abunai.it@gmail.com">Email</a>
+        </p>
+    </footer>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
